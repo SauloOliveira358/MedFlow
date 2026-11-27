@@ -20,6 +20,7 @@ public class SimulacaoResultadoDTO {
     private int operacoesSolicitadas;
     private int operacoesConcluidas;
     private int operacoesRejeitadas;
+    private int operacoesFalhas;
     private int inconsistenciasDetectadas;
     private long tempoTotalMs;
     private double tempoMedioMs;

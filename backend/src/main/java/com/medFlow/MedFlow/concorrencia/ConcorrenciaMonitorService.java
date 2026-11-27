@@ -49,19 +49,22 @@ public class ConcorrenciaMonitorService {
         String threadNome = Thread.currentThread().getName();
         OffsetDateTime agora = OffsetDateTime.now();
 
-        // 1. Atualizar métricas atômicas
-        totalSolicitacoes.incrementAndGet();
-        tempoTotalExecucaoMs.addAndGet(duracaoMs);
+        boolean isSimulacaoVulneravel = "VULNERAVEL_SEM_LOCK".equalsIgnoreCase(operacao);
 
-        if ("SUCESSO_AGENDADO".equalsIgnoreCase(resultado) || "SUCESSO".equalsIgnoreCase(resultado)) {
-            agendamentosConcluidos.incrementAndGet();
-        } else if ("REJEITADO_CONFLITO".equalsIgnoreCase(resultado) || "CONFLITO".equalsIgnoreCase(resultado)) {
-            rejeicoesConflito.incrementAndGet();
-        } else {
-            falhas.incrementAndGet();
+        // Atualiza métricas apenas para operações reais / protegidas (não infla métricas íntegras com simulação vulnerável)
+        if (!isSimulacaoVulneravel) {
+            totalSolicitacoes.incrementAndGet();
+            tempoTotalExecucaoMs.addAndGet(duracaoMs);
+
+            if ("SUCESSO_AGENDADO".equalsIgnoreCase(resultado) || "SUCESSO".equalsIgnoreCase(resultado) || "SUCESSO_LIBERADO".equalsIgnoreCase(resultado)) {
+                agendamentosConcluidos.incrementAndGet();
+            } else if ("REJEITADO_CONFLITO".equalsIgnoreCase(resultado) || "CONFLITO".equalsIgnoreCase(resultado)) {
+                rejeicoesConflito.incrementAndGet();
+            } else {
+                falhas.incrementAndGet();
+            }
         }
 
-        // 2. Criar DTO
         ConcorrenciaLogDTO logEntry = ConcorrenciaLogDTO.builder()
                 .id(UUID.randomUUID().toString())
                 .timestamp(agora)
@@ -77,27 +80,19 @@ public class ConcorrenciaMonitorService {
                 .detalhes(detalhes)
                 .build();
 
-        // 3. Adicionar no histórico circular
         historicoLogs.addFirst(logEntry);
         while (historicoLogs.size() > MAX_LOGS_HISTORICO) {
             historicoLogs.removeLast();
         }
 
-        // 4. Log padronizado no console/arquivo (Item 12 do Módulo 3)
         log.info("[CONCORRÊNCIA] [{}] [{}] [{}] [Médico: {}] [Data/Hora: {} {}] [Paciente: {}] [Dur: {}ms] -> [{}] {}",
                 agora, threadNome, operacao, medicoNome, dataConsulta, horarioConsulta, pacienteNome, duracaoMs, resultado, detalhes != null ? detalhes : "");
     }
 
-    /**
-     * Retorna a lista dos logs mais recentes.
-     */
     public List<ConcorrenciaLogDTO> listarLogsRecentes() {
         return new ArrayList<>(historicoLogs);
     }
 
-    /**
-     * Retorna os indicadores para o Dashboard Técnico.
-     */
     public ConcorrenciaMetricasDTO obterMetricas() {
         long total = totalSolicitacoes.get();
         double tempoMedio = total > 0 ? (double) tempoTotalExecucaoMs.get() / total : 0.0;
@@ -122,9 +117,6 @@ public class ConcorrenciaMonitorService {
                 .build();
     }
 
-    /**
-     * Reseta as métricas e o histórico (útil antes de iniciar uma demonstração ao vivo para a banca).
-     */
     public void resetar() {
         totalSolicitacoes.set(0);
         agendamentosConcluidos.set(0);

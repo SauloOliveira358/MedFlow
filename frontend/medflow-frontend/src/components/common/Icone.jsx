@@ -42,9 +42,13 @@ import {
   Accessibility,
   Contrast,
   Type,
+  AlertTriangle,
+  Lock,
 } from 'lucide-react';
 
 const icones = {
+  alert: AlertTriangle,
+  lock: Lock,
   camera: Camera,
   upload: Upload,
   sun: Sun,

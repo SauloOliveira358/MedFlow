@@ -35,7 +35,8 @@ const menus = {
     ['prontuarios', 'Prontuários', 'file'],
     ['especialidades', 'Especialidades', 'sparkles'],
     ['relatorios', 'Relatórios', 'chart'],
-    ['concorrencia', 'Concorrencia (Mod. 3)', 'shield'],
+    ['concorrencia', 'Concorrência (Mód. 3)', 'shield'],
+    ['seguranca', 'Segurança & Auditoria', 'lock'],
     ['configuracoes', 'Configurações', 'settings'],
   ],
 };

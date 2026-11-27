@@ -1,35 +1,48 @@
 # MedFlow · Cuidado que conecta
 
-Frontend React conectado ao backend Spring Boot para autenticação, regras transacionais e processamento concorrente com banco PostgreSQL / Supabase.
+Frontend React conectado ao backend Spring Boot para autenticação JWT, autorização por perfil e posse, regras transacionais, processamento concorrente (Módulo 3) e segurança/auditoria (Módulo 4) com banco PostgreSQL / Supabase.
+
+---
+
+## 🔒 Módulo 4 — Segurança, Acesso Remoto e Resposta a Incidentes
+
+O Módulo 4 consolida o MedFlow com controles de segurança aplicados diretamente no backend e integrados ao frontend:
+* **Autenticação JWT Stateless (`HS256`) + BCrypt**: Tokens assinados com segredo de ambiente (`JWT_SECRET`), expiração configurável, revogação imediata no logout e remoção de qualquer senha fixa/backdoor.
+* **Autorização na API (RBAC + Anti-IDOR)**: Validação no servidor de perfis (`paciente`, `medico`, `clinica`) e de posse de registros individuais (`AutorizacaoService`) — impedindo que um Paciente A acesse ou altere agendamentos do Paciente B.
+* **Proteção de Dados e Segredos**: `UsuarioResponseDTO` e `@JsonIgnore` em `senhaHash`, `CorsConfig` com origens explícitas, `GlobalExceptionHandler` sem vazamento de SQL/stack trace e remoção de credenciais hardcoded de `application.properties`.
+* **Auditoria Sanitizada e Detecção de Anomalias**: `AuditoriaSegurancaService` registra login negado, acessos 401/403, alterações críticas e erros sem gravar senhas ou tokens, com detecção automática de força bruta (`HTTP 429`) e painel em `/clinica/seguranca`.
+* **Reuso Validado das Threads (Módulo 3)**: O simulador e o painel `/clinica/concorrencia` permanecem funcionais e protegidos exclusivamente para o perfil `clinica`.
+* **Documentação Oficial do Módulo 4**: Consulte ativos, diagrama remoto com fronteiras de confiança, matriz de permissões, testes e plano de resposta a incidentes em [docs/MODULO_4.md](docs/MODULO_4.md).
 
 ---
 
 ## 🚀 Módulo 3 — Concorrência e Processamento Simultâneo
 
-O Módulo 3 implementa controle estrito de concorrência na disputa simultânea de vagas da agenda médica:
-* **Proteção contra Race Condition (Double Booking)**: Preserva a integridade do recurso disputado (horário do médico) via `ReentrantLock` com chave granular na JVM e `@Lock(LockModeType.PESSIMISTIC_WRITE)` (`SELECT ... FOR UPDATE`) no banco de dados, com índice único parcial no PostgreSQL.
-* **Thread Pool Gerenciado**: `ThreadPoolTaskExecutor` com Core 8, Max 32, fila delimitada de 100 tarefas, graceful shutdown e `RejectedExecutionHandler`.
-* **Segunda Aplicação Assíncrona**: Emissão desacoplada de comprovante digital com protocolo único, envio de notificações ao paciente e ao médico e trilha de auditoria via `@Async`.
-* **Logs e Observabilidade Estruturada**: Rastreamento completo no padrão `[Horário] [Thread] [Operação] [Médico] [Slot] [Paciente] [Duração] -> [Resultado]`.
-* **Dashboard / Painel Técnico**: Interface visual em `/concorrencia` ou `/clinica/concorrencia` com métricas em tempo real, console de logs e simulador interativo de disputa de vagas para demonstração ao vivo para a banca avaliadora.
-* **Documentação Oficial do Módulo 3**: Veja os diagramas UML (Sequência e Arquitetura), justificativas técnicas e evidências antes x depois em [docs/MODULO_3.md](docs/MODULO_3.md).
+* **Proteção contra Race Condition (Double Booking)**: `ReentrantLock` granular na JVM + `@Lock(LockModeType.PESSIMISTIC_WRITE)` (`SELECT ... FOR UPDATE`) + índice único parcial no PostgreSQL (`idx_unico_medico_consulta_ativa`).
+* **Thread Pool Gerenciado e Assincronismo**: `medflowConcurrencyExecutor` e `asyncTaskExecutor` (`@Async`) para comprovantes, notificações e auditoria.
+* **Painel Técnico**: Interface em `/clinica/concorrencia` com métricas em tempo real, seletor de médico, console de logs e simulador de disputa de vagas.
+* **Documentação Oficial do Módulo 3**: [docs/MODULO_3.md](docs/MODULO_3.md).
 
 ---
 
 ## Executar
 
-### Backend (Spring Boot + Java 21)
+### 1. Variáveis de Ambiente
+Copie [.env.example](.env.example) para `.env` na raiz do projeto (nunca commite o `.env`) e preencha:
+* `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` (PostgreSQL / Supabase)
+* `JWT_SECRET` (chave secreta forte com pelo menos 32 caracteres)
+
+### 2. Backend (Spring Boot + Java 21)
 ```powershell
-cd backend
-.\mvnw.cmd spring-boot:run
+.\backend\mvnw.cmd -f backend\pom.xml spring-boot:run
 ```
 Disponível em: `http://localhost:8085` | Swagger UI: `http://localhost:8085/swagger-ui.html`
 
-### Frontend (React 19 + Vite)
+### 3. Frontend (React 19 + Vite)
 Requisitos: Node 22.12+ ou 24 e npm.
 
 ```powershell
-cd frontend/medflow-frontend
+Set-Location frontend\medflow-frontend
 npm ci
 npm start
 ```
@@ -37,49 +50,24 @@ Abra `http://localhost:4200` para entrar.
 
 | Área | Rota | Experiência |
 |---|---|---|
-| Paciente | `/paciente` | Agendamento em cinco passos, consultas próprias, histórico, notificações e perfil |
-| Médico / especialista | `/medico` | Agenda em dia/semana/mês, pacientes, prontuários, atendimentos, notificações e perfil |
-| Clínica | `/clinica` | Agenda geral, agendamentos, cadastros, equipe, prontuários, especialidades, relatórios e configurações |
-| Painel de Concorrência | `/concorrencia` | Dashboard técnico do Módulo 3, métricas do pool, logs em tempo real e simulador de carga |
+| Paciente | `/paciente` | Agendamento, consultas próprias, histórico, notificações e perfil |
+| Médico / especialista | `/medico` | Agenda em dia/semana/mês, pacientes, prontuários, atendimentos e perfil |
+| Clínica | `/clinica` | Agenda geral, agendamentos, equipe, prontuários, relatórios e configurações |
+| Concorrência (Mód. 3) | `/clinica/concorrencia` | Dashboard de threads, métricas do pool, logs e simulador de carga |
+| Segurança & Auditoria (Mód. 4) | `/clinica/seguranca` | Alertas suspeitos, trilha de auditoria sanitizada e suspensão/revogação de contas |
 
 Veja o [guia de acessos](docs/front/ACESSO.md).
 
 ## Verificar
 
 ```powershell
+# Backend (unitários, segurança Módulo 4 e simulador Módulo 3)
+.\backend\mvnw.cmd -f backend\pom.xml -Dtest="AgendaAgendamentoTest,SecurityModulo4Test,SimuladorConcorrenciaTest" test
+
 # Frontend
-cd frontend/medflow-frontend
-npm run build
+Set-Location frontend\medflow-frontend
 npm test
-
-# Backend
-cd backend
-.\mvnw.cmd test-compile
+npm run build
 ```
 
-## Estrutura
-
-```text
-backend/
-  src/main/java/com/medFlow/MedFlow/
-    concorrencia/      Thread pool gerenciado, locks, monitor, simulador e tarefas assíncronas
-    controller/        Endpoints REST de consultas, agenda, autenticação e concorrência
-    dto/               Data Transfer Objects de requisição e resposta
-    exception/         Tratamento de conflito de concorrência (409) e regras de negócio
-    model/             Entidades JPA (Consulta, Medico, HorarioAgenda, Notificacao, etc.)
-    repository/        Repositórios Spring Data com locks pessimistas
-    service/           Regras transacionais e orquestração de agenda
-frontend/medflow-frontend/
-  src/
-    components/common/ Componentes de interface e fluxos compartilhados
-    components/patient/ Cards de especialidades e profissionais
-    context/           Context API e operações de estado com sincronização remota
-    layouts/           Menus com acesso ao Painel de Concorrência
-    pages/clinica/     Painel de Concorrência (Módulo 3), relatórios e gestão
-    services/api.js    Integração HTTP REST com o backend
-    utils/             Datas e validações de conflito de agenda
-docs/
-  MODULO_3.md          Documentação técnica detalhada, diagramas UML Mermaid e evidências
-```
-
-[Guia de execução completa](docs/GUIA_EXECUCAO.md) · [Documentação Módulo 3](docs/MODULO_3.md) · [Documentação Geral](docs/README.md) · [Frontend](docs/front/README.md) · [Changelog](CHANGELOG.md) · [Uso de IA](AI_USAGE.md)
+[Documentação Módulo 4](docs/MODULO_4.md) · [Documentação Módulo 3](docs/MODULO_3.md) · [Documentação da API](docs/back/API.md) · [Arquitetura](docs/back/ARQUITETURA.md) · [Changelog](CHANGELOG.md) · [Uso de IA](AI_USAGE.md)

@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { Marca, Brand, Field, Campo } from '../components/common/InterfaceUI';
+import { Link, Navigate, useLocation } from 'react-router-dom';
+import { Brand, Field } from '../components/common/InterfaceUI';
 import FormularioPaciente from '../components/common/FormularioPaciente';
-import FormularioMedico from '../components/common/FormularioMedico';
 import Icone from '../components/common/Icone';
 import { useDemo } from '../context/DemoContext';
 import { useAcessibilidade } from '../context/AcessibilidadeContext';
@@ -10,12 +9,9 @@ import { useAcessibilidade } from '../context/AcessibilidadeContext';
 const Icon = Icone;
 
 export default function BoasVindas({ register = false }) {
-  const { account, login, registerPatient, registerDoctor, storageError } = useDemo();
+  const { account, login, registerPatient, storageError } = useDemo();
   const { effectiveTheme, toggleTheme, openModal } = useAcessibilidade();
   const location = useLocation();
-  const [params] = useSearchParams();
-
-  const [roleType, setRoleType] = useState(() => params.get('tipo') || 'paciente');
 
   const [patientData, setPatientData] = useState({
     name: '',
@@ -23,20 +19,6 @@ export default function BoasVindas({ register = false }) {
     phone: '',
     email: '',
     cpf: '',
-  });
-
-  const [doctorData, setDoctorData] = useState({
-    name: '',
-    registration: '',
-    specialtyId: '',
-    specialtyName: '',
-    phone: '',
-    email: '',
-    clinic: '',
-    address: '',
-    city: 'Belo Horizonte, MG',
-    lat: -19.9227,
-    lng: -43.9451,
   });
 
   const [loginEmail, setLoginEmail] = useState('');
@@ -48,10 +30,8 @@ export default function BoasVindas({ register = false }) {
   const [show, setShow] = useState(false);
 
   useEffect(() => {
-    document.title = register
-      ? `MedFlow · Criar conta (${roleType === 'medico' ? 'Médico' : 'Paciente'})`
-      : 'MedFlow · Entrar';
-  }, [register, roleType]);
+    document.title = register ? 'MedFlow · Criar conta de Paciente' : 'MedFlow · Entrar';
+  }, [register]);
 
   const destinationFor = (user) => {
     const from = location.state?.from;
@@ -77,31 +57,10 @@ export default function BoasVindas({ register = false }) {
     setBusy(true);
     try {
       if (register) {
-        if (roleType === 'medico') {
-          if (
-            doctorData.lat === '' ||
-            doctorData.lat === undefined ||
-            isNaN(Number(doctorData.lat)) ||
-            doctorData.lng === '' ||
-            doctorData.lng === undefined ||
-            isNaN(Number(doctorData.lng))
-          ) {
-            setError('A Latitude e a Longitude do consultório são obrigatórias.');
-            setBusy(false);
-            return;
-          }
-          await registerDoctor({
-            ...doctorData,
-            lat: Number(doctorData.lat),
-            lng: Number(doctorData.lng),
-            password,
-          });
-        } else {
-          await registerPatient({
-            ...patientData,
-            password,
-          });
-        }
+        await registerPatient({
+          ...patientData,
+          password,
+        });
       } else {
         await login(loginEmail, password);
       }
@@ -192,84 +151,18 @@ export default function BoasVindas({ register = false }) {
           </span>
 
           <h2>
-            {register
-              ? roleType === 'medico'
-                ? 'Criar conta de Médico'
-                : 'Criar conta de Paciente'
-              : 'Entre na sua conta'}
+            {register ? 'Criar conta de Paciente' : 'Entre na sua conta'}
           </h2>
 
           <p>
             {register
-              ? roleType === 'medico'
-                ? 'Cadastre-se com seu CRM e especialidade para gerenciar sua agenda.'
-                : 'Cadastre-se para agendar suas consultas e cuidar da sua saúde.'
+              ? 'Cadastre-se para agendar suas consultas e cuidar da sua saúde.'
               : 'Acesse seu painel com seu e-mail e senha cadastrados.'}
           </p>
 
-          {register && (
-            <div
-              style={{
-                display: 'flex',
-                background: 'var(--surface-tag, #edf3e9)',
-                padding: '4px',
-                borderRadius: '10px',
-                marginBottom: '20px',
-                gap: '4px',
-              }}
-            >
-              <button
-                type="button"
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  transition: 'all 0.2s',
-                  background: roleType === 'paciente' ? 'var(--surface-card, #fff)' : 'transparent',
-                  color: roleType === 'paciente' ? 'var(--ink, #2e473d)' : 'var(--muted, #697a70)',
-                  boxShadow: roleType === 'paciente' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                }}
-                onClick={() => setRoleType('paciente')}
-              >
-                <Icon name="user" size={16} /> Sou Paciente
-              </button>
-              <button
-                type="button"
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  transition: 'all 0.2s',
-                  background: roleType === 'medico' ? 'var(--surface-card, #fff)' : 'transparent',
-                  color: roleType === 'medico' ? 'var(--ink, #2e473d)' : 'var(--muted, #697a70)',
-                  boxShadow: roleType === 'medico' ? '0 2px 6px rgba(0,0,0,0.06)' : 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                }}
-                onClick={() => setRoleType('medico')}
-              >
-                <Icon name="stethoscope" size={16} /> Sou Médico
-              </button>
-            </div>
-          )}
-
           <form onSubmit={submit}>
             {register ? (
-              roleType === 'medico' ? (
-                <FormularioMedico value={doctorData} onChange={setDoctorData} />
-              ) : (
-                <FormularioPaciente value={patientData} onChange={setPatientData} />
-              )
+              <FormularioPaciente value={patientData} onChange={setPatientData} />
             ) : (
               <Field
                 label="E-mail"
@@ -346,7 +239,7 @@ export default function BoasVindas({ register = false }) {
             ) : (
               <>
                 Ainda não tem conta?{' '}
-                <Link to="/cadastro">Cadastre-se como Médico ou Paciente</Link>
+                <Link to="/cadastro">Criar minha conta de paciente</Link>
               </>
             )}
           </p>

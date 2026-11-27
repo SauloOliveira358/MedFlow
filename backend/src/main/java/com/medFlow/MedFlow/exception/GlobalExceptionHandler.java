@@ -1,7 +1,12 @@
 package com.medFlow.MedFlow.exception;
 
+import com.medFlow.MedFlow.service.AuditoriaSegurancaService;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -10,9 +15,46 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
+@Slf4j
 @RestControllerAdvice
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
+
+    private final AuditoriaSegurancaService auditoriaSegurancaService;
+
+    @ExceptionHandler(AutenticacaoException.class)
+    public ResponseEntity<Map<String, Object>> handleAuth(AutenticacaoException ex) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", OffsetDateTime.now());
+        body.put("status", HttpStatus.UNAUTHORIZED.value());
+        body.put("error", "Falha de autenticação");
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
+    }
+
+    @ExceptionHandler({AcessoNegadoException.class, AccessDeniedException.class})
+    public ResponseEntity<Map<String, Object>> handleAccessDenied(Exception ex) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", OffsetDateTime.now());
+        body.put("status", HttpStatus.FORBIDDEN.value());
+        body.put("error", "Acesso negado");
+        body.put("message", ex.getMessage() != null && !ex.getMessage().isBlank()
+                ? ex.getMessage()
+                : "Você não tem permissão para acessar ou alterar este recurso.");
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
+    }
+
+    @ExceptionHandler(MuitasTentativasException.class)
+    public ResponseEntity<Map<String, Object>> handleTooManyRequests(MuitasTentativasException ex) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", OffsetDateTime.now());
+        body.put("status", HttpStatus.TOO_MANY_REQUESTS.value());
+        body.put("error", "Muitas tentativas");
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(body);
+    }
 
     @ExceptionHandler(RecursoNaoEncontradoException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(RecursoNaoEncontradoException ex) {
@@ -77,16 +119,38 @@ public class GlobalExceptionHandler {
             org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class,
             org.springframework.web.bind.MissingServletRequestParameterException.class})
     public ResponseEntity<Map<String, Object>> handleInvalidRequest(Exception ex) {
-        return ResponseEntity.badRequest().body(Map.of("status", 400, "message", "Requisição inválida. Verifique datas, horários e campos obrigatórios."));
+        return ResponseEntity.badRequest().body(Map.of(
+                "status", 400,
+                "error", "Requisição inválida",
+                "message", "Requisição inválida. Verifique datas, horários e campos obrigatórios."
+        ));
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, Object>> handleGeneral(Exception ex) {
+    public ResponseEntity<Map<String, Object>> handleGeneral(Exception ex, HttpServletRequest request) {
+        String traceId = UUID.randomUUID().toString();
+        log.error("[ERRO-INTERNO] traceId={} path={} tipo={}", traceId,
+                request != null ? request.getRequestURI() : "desconhecido",
+                ex.getClass().getSimpleName(), ex);
+
+        auditoriaSegurancaService.registrar(
+                null,
+                null,
+                null,
+                "ERRO_INTERNO",
+                "Sistema",
+                null,
+                request,
+                HttpStatus.INTERNAL_SERVER_ERROR.value(),
+                "Erro interno tratado (traceId=" + traceId + ", tipo=" + ex.getClass().getSimpleName() + ")"
+        );
+
         Map<String, Object> body = new HashMap<>();
         body.put("timestamp", OffsetDateTime.now());
         body.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
         body.put("error", "Erro interno do servidor");
-        body.put("message", ex.getMessage());
+        body.put("message", "Ocorreu um erro interno ao processar a solicitação. Informe o código de rastreio ao suporte.");
+        body.put("traceId", traceId);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
 }

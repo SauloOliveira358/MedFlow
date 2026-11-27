@@ -1,64 +1,99 @@
-> Referência histórica da versão de 26/09/2026. Não descreve o frontend React atual nem serviços implementados. Consulte [o guia atual](../front/README.md). Nenhuma API ou banco foi criado.
+# Documentação da API REST — MedFlow
 
-# Contrato proposto da API
+Base local: `http://localhost:8085` | Base produção: `https://medflow-bxid.onrender.com`  
+Formato: JSON UTF-8 | Datas: `YYYY-MM-DD` | Horários: `HH:mm`  
+Autenticação: `Authorization: Bearer <JWT>` (obtido em `POST /api/auth/login` ou `POST /api/auth/registro/paciente`).
 
-Base sugerida: `/api/v1`. JSON UTF-8; IDs string/UUID; data `YYYY-MM-DD`; horário local `HH:mm`; instantes de auditoria ISO 8601 UTC. O fuso da clínica deve ser explícito na implementação final. Estes endpoints **não existem nesta entrega**. Nomes de campos acompanham os modelos TypeScript para facilitar integração.
+---
 
-| Método e caminho | Entrada | Saída de sucesso | Erros previstos |
+## 1. Saúde e Catálogo Público
+
+| Método e Caminho | Acesso | Descrição | Resposta |
 |---|---|---|---|
-| POST /auth/login | email, password | 200, sessão segura + usuário | 400, 401, 429 |
-| POST /auth/logout | sessão | 204 | 401 |
-| GET /auth/me | sessão | 200, usuário e perfil | 401 |
-| GET /patients?search=&page= | filtro e paginação | 200, lista paginada | 401, 403 |
-| POST /patients | name, email, phone, birth | 201, paciente | 400, 401, 403 |
-| PATCH /patients/{id} | campos editados | 200, paciente | 400, 404 |
-| GET /professionals | filtros | 200, lista | 401, 403 |
-| POST /professionals | name, crm, specialtyId, start, end | 201, profissional | 400, 404, 409 |
-| PATCH /professionals/{id} | campos editados | 200, profissional | 400, 404, 409 |
-| GET /specialties | — | 200, lista | 401 |
-| POST /specialties | name | 201, especialidade | 400, 409 |
-| PATCH /specialties/{id} | name | 200, especialidade | 400, 404, 409 |
-| GET /professionals/{id}/availability?date= | dia | 200, horários livres | 400, 404 |
-| GET /appointments?date=&professionalId=&status= | filtros | 200, lista | 400, 401 |
-| POST /appointments | patientId, professionalId, date, time, notes | 201, consulta | 400, 404, 409, 422 |
-| PATCH /appointments/{id} | nova data/hora/profissional e versão | 200, consulta | 400, 404, 409, 422 |
-| POST /appointments/{id}/cancel | versão, motivo opcional | 200, cancelada | 404, 409 |
-| POST /appointments/{id}/complete | versão | 200, concluída | 404, 409, 422 |
-| GET /history?search=&page= | filtros | 200, atividades paginadas | 401, 403 |
-| GET /dashboard?date= | dia | 200, contadores | 400, 401, 403 |
-| GET /users | — | 200, usuários sem senha | 401, 403 |
-| POST /users | name, email, role | 201, usuário (fluxo de convite a definir) | 400, 403, 409 |
-| PATCH /users/{id} | name, email, role | 200, usuário | 400, 403, 404, 409 |
+| `GET /` | Público | Informações básicas da API | `200` |
+| `GET /api/status` | Público | Saúde da API e conectividade com o banco (sem expor versão/stack) | `200` |
+| `GET /api/especialidades` | Público | Lista especialidades médicas ativas | `200` |
+| `GET /api/medicos/catalogo` | Público | Lista catálogo público de médicos (`MedicoCatalogoDTO`) | `200` |
 
-Todas as rotas protegidas também podem retornar 401/403; falha interna deve retornar 500 com mensagem pública e identificador de correlação, sem stack trace. Paginação sugerida: `{items: [], page: 0, size: 20, total: 0}`.
+## 2. Autenticação e Sessão (`/api/auth`)
 
-## Exemplo de criação
+| Método e Caminho | Acesso | Entrada | Resposta |
+|---|---|---|---|
+| `POST /api/auth/login` | Público | `{ email, senha }` | `200` (`LoginResponseDTO` com JWT), `401`, `429` (bloqueio após 5 falhas) |
+| `POST /api/auth/registro/paciente` | Público | `RegistroPacienteDTO` | `201` (cria exclusivamente `paciente` + JWT), `400` |
+| `POST /api/auth/registro/medico` | `clinica`, `admin` | `RegistroMedicoDTO` | `201`, `400`, `401`, `403` |
+| `POST /api/auth/logout` | Autenticado | Header `Authorization` | `200` (revoga `jti` do token atual), `401` |
+| `GET /api/auth/me` | Autenticado | Header `Authorization` | `200` (`UsuarioResponseDTO` sem `senhaHash`), `401` |
 
-```json
-{
-  "patientId": "uuid-paciente",
-  "professionalId": "uuid-profissional",
-  "date": "2026-10-15",
-  "time": "09:30",
-  "notes": "Primeira visita"
-}
-```
+## 3. Consultas e Agendamentos (`/api/consultas`)
 
-Resposta 201: mesmos campos mais `id`, `status: "Confirmado"` e `version: 1`. Duração inicial fixa: 30 minutos. Status aceitos para leitura: Confirmado, Concluído, Cancelado. Mudanças de estado devem ocorrer somente pelas operações permitidas.
+| Método e Caminho | Acesso e Escopo | Resposta |
+|---|---|---|
+| `GET /api/consultas/paciente/{pacienteId}` | `paciente` (apenas próprio ID) ou `clinica` | `200`, `401`, `403` |
+| `GET /api/consultas/medico/{medicoId}` | `medico` (apenas próprio ID) ou `clinica` | `200`, `401`, `403` |
+| `GET /api/consultas/{id}` | Dono da consulta (`paciente` ou `medico`) ou `clinica` | `200`, `401`, `403` (sem vazar dados), `404` (clínica) |
+| `POST /api/consultas` | `paciente` (próprio `pacienteId`), `medico` (próprio `medicoId`) ou `clinica` | `201`, `400`, `401`, `403`, `409` (conflito de horário) |
+| `PUT /api/consultas/{id}` | Dono da consulta ou `clinica` (reagendamento atômico) | `200`, `400`, `401`, `403`, `409` |
+| `PATCH /api/consultas/{id}/status` | `medico` da consulta ou `clinica` (`paciente` sempre `403`) | `200`, `400`, `401`, `403` |
+| `PATCH /api/consultas/{id}/cancelar` | Dono da consulta ou `clinica` | `200`, `400`, `401`, `403` |
 
-## Erro de conflito
+## 4. Médicos e Agenda (`/api/medicos`)
 
-```json
-{
-  "code": "SLOT_UNAVAILABLE",
-  "message": "Este horário já foi reservado. Escolha outro horário.",
-  "fieldErrors": { "time": "Horário indisponível" },
-  "traceId": "identificador-da-requisicao"
-}
-```
+| Método e Caminho | Acesso | Resposta |
+|---|---|---|
+| `GET /api/medicos`, `GET /api/medicos/{id}` | Autenticado | `200` (`MedicoCatalogoDTO`), `401`, `404` |
+| `POST /api/medicos` | `clinica`, `admin` | `201`, `401`, `403` |
+| `GET /api/medicos/{medicoId}/agenda?data=YYYY-MM-DD` | Autenticado | `200` (`AgendaResponseDTO`), `401` |
+| `GET /api/medicos/{medicoId}/agenda/lote?datas=...` | Autenticado | `200`, `401` |
+| `PUT /api/medicos/{medicoId}/agenda/{data}` | `medico` (apenas próprio ID) ou `clinica` | `200`, `400`, `401`, `403` |
 
-`409` significa estado concorrente ou duplicidade; `422` significa violação de regra, como fora do expediente; `400` significa formato inválido; `404` significa vínculo/recurso inexistente. O frontend deverá preservar o preenchimento, atualizar vagas e permitir nova escolha após conflito. A lista de vagas é informativa: a criação precisa validar novamente na transação.
+## 5. Prontuários (`/api/prontuarios`)
 
-## Segurança e credenciais
+| Método e Caminho | Acesso | Resposta |
+|---|---|---|
+| `GET /api/prontuarios/medico/{medicoId}` | `medico` (próprio ID) ou `clinica` | `200`, `401`, `403` |
+| `GET /api/prontuarios/{id}` | `medico` dono ou `clinica` (`paciente` recebe `403`) | `200`, `401`, `403` |
+| `POST /api/prontuarios` | `medico` (próprio `medicoId`) ou `clinica` | `201`, `401`, `403` |
+| `POST /api/prontuarios/{id}/anotacoes` | `medico` dono ou `clinica` | `201`, `401`, `403` |
+| `POST /api/prontuarios/{id}/procedimentos` | `medico` dono ou `clinica` | `201`, `401`, `403` |
 
-A credencial pública do protótipo não deve migrar para produção. Definir sessão segura e proteção CSRF conforme arquitetura; restringir CORS à origem configurada; guardar hash de senha no servidor; autorizar cada ação por perfil. Cadastros administrativos e ações de recepção precisam de matriz de permissões aprovada. Não usar o campo de perfil no navegador como autorização.
+## 6. Usuários (`/api/usuarios`) e Clínicas (`/api/clinicas`)
+
+| Método e Caminho | Acesso | Resposta |
+|---|---|---|
+| `GET /api/usuarios/{id}` | Próprio usuário ou `clinica` | `200` (`UsuarioResponseDTO` sem `senhaHash`), `401`, `403` |
+| `PUT /api/usuarios/{id}/foto`, `POST /api/usuarios/{id}/foto/upload`, `GET /api/usuarios/{id}/foto` | Próprio usuário ou `clinica` | `200`, `401`, `403` |
+| `GET /api/clinicas`, `GET /api/clinicas/{id}` | Autenticado | `200`, `401`, `404` |
+| `POST /api/clinicas`, `DELETE /api/clinicas/{id}` | `clinica`, `admin` | `201`/`204`, `401`, `403` |
+
+## 7. Concorrência — Módulo 3 (`/api/concorrencia`)
+
+| Método e Caminho | Acesso | Resposta |
+|---|---|---|
+| `GET /api/concorrencia/metricas` | `clinica`, `admin` | `200` (`ConcorrenciaMetricasDTO`), `401`, `403` |
+| `GET /api/concorrencia/logs` | `clinica`, `admin` | `200` (`List<ConcorrenciaLogDTO>`), `401`, `403` |
+| `POST /api/concorrencia/simular` | `clinica`, `admin` | `200` (`SimulacaoResultadoDTO`), `400`, `401`, `403` |
+| `POST /api/concorrencia/resetar-metricas` | `clinica`, `admin` | `200`, `401`, `403` |
+
+## 8. Segurança, Auditoria e Resposta a Incidentes — Módulo 4 (`/api/seguranca`)
+
+| Método e Caminho | Acesso | Resposta |
+|---|---|---|
+| `GET /api/seguranca/auditoria?acao=TODOS&limite=100` | `clinica`, `admin` | `200` (`List<AuditoriaEventoDTO>` sanitizado), `401`, `403` |
+| `GET /api/seguranca/alertas` | `clinica`, `admin` | `200` (`List<AlertaSegurancaDTO>`), `401`, `403` |
+| `GET /api/seguranca/usuarios` | `clinica`, `admin` | `200` (`List<UsuarioResponseDTO>` sem `senhaHash`), `401`, `403` |
+| `PATCH /api/seguranca/usuarios/{id}/suspender` | `clinica`, `admin` | `200` (desativa conta e revoga sessões), `400`, `401`, `403` |
+| `PATCH /api/seguranca/usuarios/{id}/reativar` | `clinica`, `admin` | `200`, `401`, `403` |
+| `POST /api/seguranca/usuarios/{id}/revogar-sessoes` | `clinica`, `admin` | `200` (invalida todos os tokens anteriores da conta), `401`, `403` |
+
+---
+
+## Códigos de Erro Padronizados
+
+* `400 Bad Request`: erro de validação de campos (`@Valid`) ou violação de regra de negócio (`RegraNegocioException`).
+* `401 Unauthorized`: token ausente, expirado, inválido, revogado ou credenciais incorretas.
+* `403 Forbidden`: usuário autenticado sem perfil permitido ou tentando acessar recurso de outra conta (anti-IDOR), sem revelar dados de terceiros.
+* `404 Not Found`: recurso não encontrado (retornado apenas dentro do escopo autorizado).
+* `409 Conflict`: conflito de concorrência no agendamento de horário (`ConcorrenciaAgendamentoException` / índice único).
+* `429 Too Many Requests`: bloqueio temporário por múltiplas tentativas de login inválidas.
+* `500 Internal Server Error`: mensagem genérica pública com `traceId` de rastreamento, sem stack trace ou detalhes SQL.

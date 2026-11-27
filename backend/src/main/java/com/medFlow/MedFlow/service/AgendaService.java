@@ -45,6 +45,32 @@ public class AgendaService {
             .ifPresent(h -> h.setDisponivel(true));
     }
 
+    /**
+     * Garante que um horário específico exista e esteja liberado na agenda do médico
+     * sem remover os demais horários já configurados para a data.
+     */
+    @Transactional
+    public void garantirHorarioDisponivel(Long medicoId, LocalDate data, String horario) {
+        var medico = bloquearMedico(medicoId);
+        var agenda = agendas.findByMedicoIdAndDataAgenda(medicoId, data)
+            .orElseGet(() -> agendas.save(AgendaMedico.builder().medico(medico).dataAgenda(data).build()));
+        var existente = horarios.findByAgendaIdAndHorario(agenda.getId(), horario);
+        boolean ocupadoEmConsulta = consultas.existsByMedicoIdAndDataConsultaAndHorarioConsultaAndStatusNot(
+                medicoId, data, horario, "Cancelado");
+        if (existente.isPresent()) {
+            if (!ocupadoEmConsulta) {
+                existente.get().setDisponivel(true);
+                horarios.saveAndFlush(existente.get());
+            }
+        } else {
+            horarios.saveAndFlush(HorarioAgenda.builder()
+                    .agenda(agenda)
+                    .horario(horario)
+                    .disponivel(!ocupadoEmConsulta)
+                    .build());
+        }
+    }
+
     @Transactional(readOnly = true)
     public AgendaResponseDTO buscar(Long medicoId, LocalDate data) {
         if (!medicos.existsById(medicoId)) throw new RecursoNaoEncontradoException("Médico não encontrado.");

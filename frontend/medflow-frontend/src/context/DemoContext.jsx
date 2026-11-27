@@ -13,10 +13,12 @@ import {
 import { today, addDays } from '../utils/date';
 import {
   apiLogin,
+  apiLogout,
   apiRegisterPatient,
   apiRegisterDoctor,
   apiUpdatePhoto,
   apiGetSpecialties,
+  setAuthToken,
 } from '../services/api';
 const Store = createContext(null);
 const KEY = 'medflow-react-v3';
@@ -159,14 +161,28 @@ export function DemoProvider({ children, initialData }) {
     dataRef.current = next;
     setData(next);
   };
-  const setSession = (id) => {
+  const setSession = (id, tokenOverride) => {
     sessionRef.current = id;
     setSessionId(id);
     try {
-      if (id) sessionStorage.setItem(SESSION, id);
-      else sessionStorage.removeItem(SESSION);
+      if (id) {
+        sessionStorage.setItem(SESSION, id);
+        const acc = dataRef.current.accounts.find((a) => a.id === id);
+        setAuthToken(tokenOverride !== undefined ? tokenOverride : acc?.token || null);
+      } else {
+        sessionStorage.removeItem(SESSION);
+        setAuthToken(null);
+      }
     } catch {}
   };
+  useEffect(() => {
+    if (!remote) return;
+    if (account?.token) {
+      setAuthToken(account.token);
+    } else if (!sessionId) {
+      setAuthToken(null);
+    }
+  }, [remote, sessionId, account?.token]);
   const actor = () => {
     const user = dataRef.current.accounts.find((a) => a.id === sessionRef.current);
     if (!user) throw new Error('Entre na sua conta para continuar.');
@@ -219,7 +235,16 @@ export function DemoProvider({ children, initialData }) {
           records: ensureRecords(current.records || [], mappedAppointments, doctors, patients),
           specialties: specialties.map(s => ({ id: String(s.id), name: s.nome, description: s.descricao || '', icon: s.icone || 'stethoscope', color: s.cor || 'sage' }))
         });
-      } catch (e) { if (alive) { notify(`Não foi possível atualizar a agenda: ${e.message}`, 'error'); } }
+      } catch (e) {
+        if (alive) {
+          if (e?.status === 401 && sessionRef.current) {
+            setSession(null);
+            notify('Sua sessão expirou ou foi revogada. Entre novamente.', 'error');
+            return;
+          }
+          notify(`Não foi possível atualizar a agenda: ${e.message}`, 'error');
+        }
+      }
       finally { running = false; }
     };
     refresh();
@@ -324,7 +349,7 @@ export function DemoProvider({ children, initialData }) {
       });
 
       setToast(null);
-      setSession(userAccount.id);
+      setSession(userAccount.id, userAccount.token);
       return userAccount;
     } catch (apiErr) {
       throw apiErr;
@@ -332,6 +357,9 @@ export function DemoProvider({ children, initialData }) {
   };
 
   const logout = () => {
+    if (remote) {
+      apiLogout().catch(() => {});
+    }
     setSession(null);
     setToast(null);
   };
@@ -400,7 +428,7 @@ export function DemoProvider({ children, initialData }) {
         ],
       });
 
-      setSession(userAccount.id);
+      setSession(userAccount.id, userAccount.token);
       notify('Sua conta de paciente foi criada com sucesso!');
       return userAccount;
     } catch (apiErr) {

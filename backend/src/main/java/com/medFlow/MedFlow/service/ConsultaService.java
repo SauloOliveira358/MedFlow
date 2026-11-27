@@ -92,16 +92,21 @@ public class ConsultaService {
             lockManager.adquirir(chaveLock);
         }
 
+        String medicoNomeResolvido = null;
+        String pacienteNomeResolvido = null;
+
         try {
             AgendaService.validarFuturo(request.getDataConsulta(), request.getHorarioConsulta());
 
             var medico = agenda.bloquearMedico(request.getMedicoId());
+            medicoNomeResolvido = medico.getNome();
             if (!Boolean.TRUE.equals(medico.getAtivo())) {
                 throw new RegraNegocioException("Médico inativo.");
             }
 
             var paciente = pacientes.findById(request.getPacienteId())
                 .orElseThrow(() -> new RecursoNaoEncontradoException("Paciente não encontrado."));
+            pacienteNomeResolvido = paciente.getNome();
             if (!Boolean.TRUE.equals(paciente.getAtivo())) {
                 throw new RegraNegocioException("Paciente inativo.");
             }
@@ -185,10 +190,10 @@ public class ConsultaService {
                 monitorService.registrar(
                         "AGENDAMENTO",
                         request.getMedicoId(),
-                        null,
+                        medicoNomeResolvido,
                         String.valueOf(request.getDataConsulta()),
                         request.getHorarioConsulta(),
-                        null,
+                        pacienteNomeResolvido,
                         "FALHA_TECNICA",
                         duracao,
                         ex.getMessage()

@@ -1,7 +1,7 @@
 package com.medFlow.MedFlow.concorrencia;
 
 import com.medFlow.MedFlow.dto.AgendamentoRequestDTO;
-import com.medFlow.MedFlow.exception.ConcorrenciaAgendamentoException;
+import com.medFlow.MedFlow.exception.RegraNegocioException;
 import com.medFlow.MedFlow.model.Consulta;
 import com.medFlow.MedFlow.model.Medico;
 import com.medFlow.MedFlow.model.Paciente;
@@ -16,6 +16,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -29,13 +30,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * Permite demonstrar na prática e ao vivo:
  * 1. O Cenário Vulnerável (Antes da Correção): A falha de Time-Of-Check to Time-Of-Use (TOCTOU)
- *    onde múltiplas threads validam o horário como livre antes da gravação e ambas confirmam a compra.
+ *    onde múltiplas threads validam o horário como livre antes da gravação e confirmam múltiplos agendamentos.
  * 2. O Cenário Protegido (Depois da Correção): Preservação estrita da integridade via Pessimistic Lock,
- *    ReentrantLock na JVM e constraint atômica, garantindo no máximo 1 agendamento por vaga.
+ *    ReentrantLock na JVM e constraint atômica, garantindo exatamente 1 agendamento por vaga.
  */
 @Slf4j
 @Service
 public class SimuladorConcorrenciaService {
+
+    private static final String PREFIXO_MOTIVO_SIMULACAO = "Simulação Concorrente";
 
     private final ConsultaService consultaService;
     private final AgendaService agendaService;
@@ -71,14 +74,13 @@ public class SimuladorConcorrenciaService {
     }
 
     /**
-     * CENÁRIO PROTEGIDO (Item 6 e 16):
-     * Utiliza ExecutorService, ThreadPool com fila, Pessimistic Lock e locks da aplicação.
+     * CENÁRIO PROTEGIDO (Itens 6 e 16):
+     * Utiliza ExecutorService, ThreadPool com fila, ReentrantLock e Pessimistic Lock.
      */
     private SimulacaoResultadoDTO executarCenarioProtegido(SimulacaoRequestDTO request) {
         long inicioGeral = System.currentTimeMillis();
         int total = request.getTotalRequisicoes();
 
-        // 1. Identificar Médico e Paciente de teste
         Medico medico = obterOuCriarMedicoValido(request.getMedicoId());
         List<Paciente> pacientes = pacienteRepository.findAll();
         Paciente pacientePadrao = pacientes.isEmpty() ? null : pacientes.get(0);
@@ -87,10 +89,14 @@ public class SimuladorConcorrenciaService {
         LocalDate data = request.getDataConsulta() != null ? request.getDataConsulta() : LocalDate.now().plusDays(2);
         String horario = request.getHorarioConsulta() != null ? request.getHorarioConsulta() : "14:30";
 
-        // 2. Liberar o horário na agenda para a simulação se necessário
+        // Limpa eventual agendamento de simulação anterior no mesmo slot para permitir repetição pela banca
+        limparConsultaSimulacaoAnterior(medico.getId(), data, horario);
+
+        // Garante apenas o horário disputado disponível sem apagar outros horários do médico
         try {
-            agendaService.salvar(medico.getId(), data, new com.medFlow.MedFlow.dto.AgendaRequestDTO(List.of(horario)));
-        } catch (Exception ignored) {
+            agendaService.garantirHorarioDisponivel(medico.getId(), data, horario);
+        } catch (Exception ex) {
+            log.warn("[SIMULAÇÃO-PROTEGIDA] Não foi possível preparar o horário {}/{}: {}", data, horario, ex.getMessage());
         }
 
         CountDownLatch startLatch = new CountDownLatch(1);
@@ -122,15 +128,15 @@ public class SimuladorConcorrenciaService {
                     (id, mId, d, h, pNome, prot) -> {
                         long t0 = System.currentTimeMillis();
                         try {
-                            AgendamentoRequestDTO req = new AgendamentoRequestDTO(
-                                    pacienteId,
-                                    mId,
-                                    medico.getClinica() != null ? medico.getClinica().getId() : null,
-                                    d,
-                                    h,
-                                    "Simulação Concorrente Módulo 3 - Thread #" + id,
-                                    "Primeira consulta"
-                            );
+                            AgendamentoRequestDTO req = AgendamentoRequestDTO.builder()
+                                    .pacienteId(pacienteId)
+                                    .medicoId(mId)
+                                    .clinicaId(medico.getClinica() != null ? medico.getClinica().getId() : null)
+                                    .dataConsulta(d)
+                                    .horarioConsulta(h)
+                                    .tipo("Primeira consulta")
+                                    .motivo(PREFIXO_MOTIVO_SIMULACAO + " Módulo 3 - Thread #" + id)
+                                    .build();
 
                             consultaService.agendar(req);
                             sucessos.incrementAndGet();
@@ -138,7 +144,7 @@ public class SimuladorConcorrenciaService {
 
                             logsSimulacao.add(ConcorrenciaLogDTO.builder()
                                     .id("sim-" + id)
-                                    .timestamp(java.time.OffsetDateTime.now())
+                                    .timestamp(OffsetDateTime.now())
                                     .threadNome(Thread.currentThread().getName())
                                     .operacao("SIMULACAO_AGENDAMENTO")
                                     .medicoId(mId)
@@ -153,13 +159,13 @@ public class SimuladorConcorrenciaService {
 
                             return new AgendamentoSimuladoTask.ResultadoAgendamento(true, false, "Agendado com sucesso!");
 
-                        } catch (com.medFlow.MedFlow.exception.RegraNegocioException ce) {
+                        } catch (RegraNegocioException ce) {
                             rejeitados.incrementAndGet();
                             long t1 = System.currentTimeMillis();
 
                             logsSimulacao.add(ConcorrenciaLogDTO.builder()
                                     .id("sim-" + id)
-                                    .timestamp(java.time.OffsetDateTime.now())
+                                    .timestamp(OffsetDateTime.now())
                                     .threadNome(Thread.currentThread().getName())
                                     .operacao("SIMULACAO_AGENDAMENTO")
                                     .medicoId(mId)
@@ -176,16 +182,29 @@ public class SimuladorConcorrenciaService {
 
                         } catch (Exception ex) {
                             falhas.incrementAndGet();
+                            long t1 = System.currentTimeMillis();
+                            logsSimulacao.add(ConcorrenciaLogDTO.builder()
+                                    .id("sim-err-" + id)
+                                    .timestamp(OffsetDateTime.now())
+                                    .threadNome(Thread.currentThread().getName())
+                                    .operacao("SIMULACAO_AGENDAMENTO")
+                                    .medicoId(mId)
+                                    .medicoNome(medico.getNome())
+                                    .dataConsulta(d.toString())
+                                    .horarioConsulta(h)
+                                    .pacienteNome(pNome)
+                                    .resultado("FALHA_TECNICA")
+                                    .duracaoMs(t1 - t0)
+                                    .detalhes("Erro técnico: " + ex.getMessage())
+                                    .build());
                             return new AgendamentoSimuladoTask.ResultadoAgendamento(false, false, "Falha técnica: " + ex.getMessage());
                         }
                     }
             );
 
-            // Submeter a tarefa ao Thread Pool gerenciado (Item 8 do Módulo 3)
             concurrencyExecutor.execute(task);
         }
 
-        // DISPARO SIMULTÂNEO: Libera todas as threads no mesmo instante milissegundo exato!
         startLatch.countDown();
 
         try {
@@ -196,18 +215,29 @@ public class SimuladorConcorrenciaService {
 
         long duracaoTotal = System.currentTimeMillis() - inicioGeral;
         double media = total > 0 ? (double) duracaoTotal / total : 0;
+        int totalSucessos = sucessos.get();
+        int totalRejeitados = rejeitados.get();
+        int totalFalhas = falhas.get();
+        int inconsistencias = Math.max(0, totalSucessos - 1) + totalFalhas;
+
+        String explicacao = totalFalhas > 0
+                ? "ALERTA TÉCNICO: Ocorreram " + totalFalhas + " falha(s) técnica(s) durante a execução concorrente. Verifique os logs de observabilidade."
+                : "A região crítica foi protegida via Pessimistic Lock no banco e ReentrantLock na aplicação. As " + total
+                + " requisições simultâneas foram avaliadas atomicamente, garantindo exatamente " + totalSucessos
+                + " agendamento(s) e " + totalRejeitados + " rejeição(ões) íntegra(s) por conflito.";
 
         return SimulacaoResultadoDTO.builder()
                 .modo("PROTEGIDO_COM_LOCK")
                 .operacoesSolicitadas(total)
-                .operacoesConcluidas(sucessos.get())
-                .operacoesRejeitadas(rejeitados.get() + falhas.get())
-                .inconsistenciasDetectadas(Math.max(0, sucessos.get() - 1)) // Se passou mais de 1 para o mesmo slot, houve inconsistência
+                .operacoesConcluidas(totalSucessos)
+                .operacoesRejeitadas(totalRejeitados)
+                .operacoesFalhas(totalFalhas)
+                .inconsistenciasDetectadas(inconsistencias)
                 .tempoTotalMs(duracaoTotal)
                 .tempoMedioMs(Math.round(media * 100.0) / 100.0)
                 .estadoInicial("Vaga aberta (1 horário livre disponível para disputa)")
-                .estadoFinal("Vaga preenchida (exatamente " + sucessos.get() + " agendamento autorizado, " + (rejeitados.get() + falhas.get()) + " rejeitados de forma íntegra)")
-                .explicacaoTecnica("A região crítica foi protegida via Pessimistic Lock no banco e ReentrantLock na aplicação. As " + total + " requisições simultâneas foram avaliadas atomicamente, impedindo qualquer condição de corrida (Race Condition).")
+                .estadoFinal("Vaga preenchida (" + totalSucessos + " agendamento autorizado, " + totalRejeitados + " rejeitados por conflito, " + totalFalhas + " falhas técnicas)")
+                .explicacaoTecnica(explicacao)
                 .registrosExecucao(logsSimulacao)
                 .build();
     }
@@ -215,7 +245,7 @@ public class SimuladorConcorrenciaService {
     /**
      * CENÁRIO VULNERÁVEL (Itens 3 e 4):
      * Reproduz propositalmente a Race Condition (Check-Then-Act) simulando a aplicação
-     * ingênua anterior sem locks, permitindo ver na prática múltiplos agendamentos concorrentes.
+     * sem locks, registrando os eventos no monitor para visualização imediata no Console.
      */
     private SimulacaoResultadoDTO executarCenarioVulneravel(SimulacaoRequestDTO request) {
         long inicioGeral = System.currentTimeMillis();
@@ -225,7 +255,6 @@ public class SimuladorConcorrenciaService {
         LocalDate data = request.getDataConsulta() != null ? request.getDataConsulta() : LocalDate.now().plusDays(2);
         String horario = request.getHorarioConsulta() != null ? request.getHorarioConsulta() : "15:00";
 
-        // Simulação controlada de recurso vulnerável
         CountDownLatch startLatch = new CountDownLatch(1);
         CountDownLatch doneLatch = new CountDownLatch(total);
 
@@ -233,7 +262,6 @@ public class SimuladorConcorrenciaService {
         AtomicInteger rejeitados = new AtomicInteger(0);
         List<ConcorrenciaLogDTO> logsSimulacao = Collections.synchronizedList(new ArrayList<>());
 
-        // Flag de estado vulnerável simulado sem sincronização
         final AtomicBoolean slotDisponivel = new AtomicBoolean(true);
 
         for (int i = 1; i <= total; i++) {
@@ -245,21 +273,33 @@ public class SimuladorConcorrenciaService {
                     startLatch.await();
                     long t0 = System.currentTimeMillis();
 
-                    // VULNERABILIDADE 1: Check-Then-Act (Leitura sem Lock)
                     boolean estavaLivre = slotDisponivel.get();
-
-                    // VULNERABILIDADE 2: Atraso de latência I/O simulado (onde a Race Condition ocorre)
                     Thread.sleep(25);
 
                     if (estavaLivre) {
-                        // Ambas as threads acreditam que a vaga estava livre!
                         slotDisponivel.set(false);
                         int autorizados = comprasAutorizadasIndevidas.incrementAndGet();
                         long t1 = System.currentTimeMillis();
+                        String resultado = autorizados == 1 ? "SUCESSO_AGENDADO" : "RACE_CONDITION_DUPLICADO";
+                        String detalhes = autorizados == 1
+                                ? "Primeiro agendamento."
+                                : "FALHA: Conseguiu agendar o mesmo horário por falta de lock!";
+
+                        monitorService.registrar(
+                                "VULNERAVEL_SEM_LOCK",
+                                medico.getId(),
+                                medico.getNome(),
+                                data.toString(),
+                                horario,
+                                nomePaciente,
+                                resultado,
+                                t1 - t0,
+                                detalhes
+                        );
 
                         logsSimulacao.add(ConcorrenciaLogDTO.builder()
                                 .id("sim-vuln-" + idTarefa)
-                                .timestamp(java.time.OffsetDateTime.now())
+                                .timestamp(OffsetDateTime.now())
                                 .threadNome(Thread.currentThread().getName())
                                 .operacao("VULNERAVEL_SEM_LOCK")
                                 .medicoId(medico.getId())
@@ -267,17 +307,29 @@ public class SimuladorConcorrenciaService {
                                 .dataConsulta(data.toString())
                                 .horarioConsulta(horario)
                                 .pacienteNome(nomePaciente)
-                                .resultado(autorizados == 1 ? "SUCESSO_AGENDADO" : "RACE_CONDITION_DUPLICADO")
+                                .resultado(resultado)
                                 .duracaoMs(t1 - t0)
-                                .detalhes(autorizados == 1 ? "Primeiro agendamento." : "FALHA: Conseguiu agendar o mesmo horário por falta de lock!")
+                                .detalhes(detalhes)
                                 .build());
                     } else {
                         rejeitados.incrementAndGet();
                         long t1 = System.currentTimeMillis();
 
+                        monitorService.registrar(
+                                "VULNERAVEL_SEM_LOCK",
+                                medico.getId(),
+                                medico.getNome(),
+                                data.toString(),
+                                horario,
+                                nomePaciente,
+                                "REJEITADO",
+                                t1 - t0,
+                                "Horário detectado como indisponível."
+                        );
+
                         logsSimulacao.add(ConcorrenciaLogDTO.builder()
                                 .id("sim-vuln-" + idTarefa)
-                                .timestamp(java.time.OffsetDateTime.now())
+                                .timestamp(OffsetDateTime.now())
                                 .threadNome(Thread.currentThread().getName())
                                 .operacao("VULNERAVEL_SEM_LOCK")
                                 .medicoId(medico.getId())
@@ -299,7 +351,6 @@ public class SimuladorConcorrenciaService {
             });
         }
 
-        // Disparo das threads
         startLatch.countDown();
 
         try {
@@ -318,6 +369,7 @@ public class SimuladorConcorrenciaService {
                 .operacoesSolicitadas(total)
                 .operacoesConcluidas(totalAutorizados)
                 .operacoesRejeitadas(rejeitados.get())
+                .operacoesFalhas(0)
                 .inconsistenciasDetectadas(inconsistencias)
                 .tempoTotalMs(duracaoTotal)
                 .tempoMedioMs(Math.round(media * 100.0) / 100.0)
@@ -326,6 +378,22 @@ public class SimuladorConcorrenciaService {
                 .explicacaoTecnica("EVIDÊNCIA DA FALHA: Sem mecanismo de lock ou sincronização na leitura/gravação, várias threads leram a vaga como disponível simultaneamente durante o intervalo de I/O, gerando " + inconsistencias + " duplo(s) agendamento(s) indevido(s).")
                 .registrosExecucao(logsSimulacao)
                 .build();
+    }
+
+    private void limparConsultaSimulacaoAnterior(Long medicoId, LocalDate data, String horario) {
+        try {
+            List<Consulta> existentes = consultaRepository.findByMedicoIdAndDataConsultaOrderByHorarioConsultaAsc(medicoId, data);
+            for (Consulta c : existentes) {
+                if (horario.equals(c.getHorarioConsulta())
+                        && !"Cancelado".equalsIgnoreCase(c.getStatus())
+                        && c.getMotivo() != null
+                        && c.getMotivo().startsWith(PREFIXO_MOTIVO_SIMULACAO)) {
+                    consultaService.cancelar(c.getId(), "Limpeza automática pré-simulação de concorrência");
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("[SIMULAÇÃO] Sem limpeza prévia necessária: {}", ex.getMessage());
+        }
     }
 
     private Medico obterOuCriarMedicoValido(Long medicoId) {

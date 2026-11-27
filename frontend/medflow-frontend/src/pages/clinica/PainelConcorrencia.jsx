@@ -8,13 +8,19 @@ import {
   apiResetarConcorrencia,
 } from '../../services/api';
 
+function formatarNomeMedicoLog(nome) {
+  if (!nome) return 'Médico';
+  if (/^(dr|dra|dr\(a\)|médico)/i.test(nome.trim())) return nome;
+  return `Dr(a). ${nome}`;
+}
+
 export default function PainelConcorrencia() {
   const { data } = useDemo();
   const [metricas, setMetricas] = useState(null);
   const [logs, setLogs] = useState([]);
-  const [carregando, setCarregando] = useState(true);
   const [simulando, setSimulando] = useState(false);
   const [resultadoSimulacao, setResultadoSimulacao] = useState(null);
+  const [erroSimulacao, setErroSimulacao] = useState('');
 
   // Parâmetros da simulação
   const [totalThreads, setTotalThreads] = useState(25);
@@ -34,11 +40,9 @@ export default function PainelConcorrencia() {
         apiGetConcorrenciaLogs().catch(() => []),
       ]);
       if (m) setMetricas(m);
-      if (l) setLogs(l);
+      if (Array.isArray(l)) setLogs(l);
     } catch {
       // Ignora erro se backend estiver offline
-    } finally {
-      setCarregando(false);
     }
   }, []);
 
@@ -51,19 +55,20 @@ export default function PainelConcorrencia() {
   const dispararSimulacao = async (modoProtegido) => {
     setSimulando(true);
     setResultadoSimulacao(null);
+    setErroSimulacao('');
     try {
       const payload = {
         totalRequisicoes: Number(totalThreads),
         modoProtegido,
         dataConsulta: dataSimulacao,
         horarioConsulta: horarioSimulacao,
-        medicoId: medicoSelecionado ? Number(medicoSelecionado.replace(/^api-d-/, '')) : undefined,
+        medicoId: medicoSelecionado ? Number(String(medicoSelecionado).replace(/^api-d-/, '')) : undefined,
       };
       const res = await apiSimularConcorrencia(payload);
       setResultadoSimulacao(res);
       await carregarDados();
     } catch (err) {
-      alert(`Erro na simulação: ${err.message}`);
+      setErroSimulacao(err.message || 'Erro ao executar a simulação.');
     } finally {
       setSimulando(false);
     }
@@ -74,9 +79,10 @@ export default function PainelConcorrencia() {
       try {
         await apiResetarConcorrencia();
         setResultadoSimulacao(null);
+        setErroSimulacao('');
         await carregarDados();
       } catch (err) {
-        alert(err.message);
+        setErroSimulacao(err.message);
       }
     }
   };
@@ -86,26 +92,34 @@ export default function PainelConcorrencia() {
     if (filtroLog === 'SUCESSO') return l.resultado?.includes('SUCESSO');
     if (filtroLog === 'CONFLITO') return l.resultado?.includes('REJEITADO') || l.resultado?.includes('CONFLITO');
     if (filtroLog === 'RACE_CONDITION') return l.resultado?.includes('RACE_CONDITION');
+    if (filtroLog === 'FALHA') return l.resultado?.includes('FALHA');
     return true;
   });
+
+  const simTemProblema =
+    resultadoSimulacao &&
+    (resultadoSimulacao.inconsistenciasDetectadas > 0 ||
+      (resultadoSimulacao.operacoesFalhas || 0) > 0 ||
+      (resultadoSimulacao.modo === 'PROTEGIDO_COM_LOCK' && resultadoSimulacao.operacoesConcluidas !== 1));
 
   return (
     <div className="concurrency-dashboard" style={{ padding: '24px', maxWidth: '1280px', margin: '0 auto' }}>
       {/* Cabeçalho */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <span style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '1px', color: '#0d9488' }}>
-            MÓDULO 3 · POO II
+          <span style={{ fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--sage-dark, #0d9488)' }}>
+            MÓDULO 3 · REUSO VALIDADO NO MÓDULO 4
           </span>
-          <h1 style={{ fontSize: '28px', fontWeight: '800', margin: '4px 0', color: '#134e4a' }}>
+          <h1 style={{ fontSize: '28px', fontWeight: '800', margin: '4px 0', color: 'var(--ink, #134e4a)' }}>
             Painel Técnico de Concorrência & Threads
           </h1>
-          <p style={{ color: '#4b5563', margin: 0 }}>
-            Monitoramento de concorrência, integridade transacional, Thread Pool e observabilidade da agenda.
+          <p style={{ color: 'var(--muted, #4b5563)', margin: 0 }}>
+            Monitoramento de concorrência, integridade transacional, Thread Pool e observabilidade da agenda (acesso restrito à clínica).
           </p>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
           <button
+            type="button"
             onClick={carregarDados}
             className="button ghost"
             style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
@@ -114,6 +128,7 @@ export default function PainelConcorrencia() {
             Atualizar
           </button>
           <button
+            type="button"
             onClick={handleReset}
             className="button ghost"
             style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#dc2626' }}
@@ -134,15 +149,15 @@ export default function PainelConcorrencia() {
         }}
       >
         <div className="panel" style={{ padding: '20px', borderRadius: '12px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
-          <small style={{ color: '#6b7280', fontWeight: '600', textTransform: 'uppercase' }}>Solicitações Totais</small>
-          <div style={{ fontSize: '32px', fontWeight: '800', color: '#111827', margin: '6px 0' }}>
+          <small style={{ color: 'var(--muted, #6b7280)', fontWeight: '600', textTransform: 'uppercase' }}>Solicitações Totais</small>
+          <div style={{ fontSize: '32px', fontWeight: '800', color: 'var(--ink, #111827)', margin: '6px 0' }}>
             {metricas ? metricas.totalSolicitacoes : 0}
           </div>
           <span style={{ fontSize: '12px', color: '#059669' }}>Requisições concorrentes</span>
         </div>
 
         <div className="panel" style={{ padding: '20px', borderRadius: '12px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
-          <small style={{ color: '#6b7280', fontWeight: '600', textTransform: 'uppercase' }}>Agendados com Sucesso</small>
+          <small style={{ color: 'var(--muted, #6b7280)', fontWeight: '600', textTransform: 'uppercase' }}>Agendados com Sucesso</small>
           <div style={{ fontSize: '32px', fontWeight: '800', color: '#059669', margin: '6px 0' }}>
             {metricas ? metricas.agendamentosConcluidos : 0}
           </div>
@@ -150,7 +165,7 @@ export default function PainelConcorrencia() {
         </div>
 
         <div className="panel" style={{ padding: '20px', borderRadius: '12px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
-          <small style={{ color: '#6b7280', fontWeight: '600', textTransform: 'uppercase' }}>Conflitos Bloqueados</small>
+          <small style={{ color: 'var(--muted, #6b7280)', fontWeight: '600', textTransform: 'uppercase' }}>Conflitos Bloqueados</small>
           <div style={{ fontSize: '32px', fontWeight: '800', color: '#d97706', margin: '6px 0' }}>
             {metricas ? metricas.rejeicoesConflito : 0}
           </div>
@@ -158,7 +173,15 @@ export default function PainelConcorrencia() {
         </div>
 
         <div className="panel" style={{ padding: '20px', borderRadius: '12px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
-          <small style={{ color: '#6b7280', fontWeight: '600', textTransform: 'uppercase' }}>Tempo Médio</small>
+          <small style={{ color: 'var(--muted, #6b7280)', fontWeight: '600', textTransform: 'uppercase' }}>Falhas Técnicas</small>
+          <div style={{ fontSize: '32px', fontWeight: '800', color: metricas?.falhas > 0 ? '#dc2626' : '#6b7280', margin: '6px 0' }}>
+            {metricas ? metricas.falhas : 0}
+          </div>
+          <span style={{ fontSize: '12px', color: metricas?.falhas > 0 ? '#dc2626' : 'var(--muted, #6b7280)' }}>Erros inesperados de I/O</span>
+        </div>
+
+        <div className="panel" style={{ padding: '20px', borderRadius: '12px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
+          <small style={{ color: 'var(--muted, #6b7280)', fontWeight: '600', textTransform: 'uppercase' }}>Tempo Médio</small>
           <div style={{ fontSize: '32px', fontWeight: '800', color: '#2563eb', margin: '6px 0' }}>
             {metricas ? `${metricas.tempoMedioMs}ms` : '0ms'}
           </div>
@@ -166,7 +189,7 @@ export default function PainelConcorrencia() {
         </div>
 
         <div className="panel" style={{ padding: '20px', borderRadius: '12px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
-          <small style={{ color: '#6b7280', fontWeight: '600', textTransform: 'uppercase' }}>Thread Pool Ativo</small>
+          <small style={{ color: 'var(--muted, #6b7280)', fontWeight: '600', textTransform: 'uppercase' }}>Thread Pool Ativo</small>
           <div style={{ fontSize: '32px', fontWeight: '800', color: '#4f46e5', margin: '6px 0' }}>
             {metricas ? `${metricas.threadsAtivas} / ${metricas.tamanhoPool}` : '0 / 8'}
           </div>
@@ -174,37 +197,39 @@ export default function PainelConcorrencia() {
         </div>
       </div>
 
-      {/* Simulador Interativo de Concorrência (Itens 3, 4 e 16 do PDF) */}
+      {/* Simulador Interativo de Concorrência */}
       <div
         className="panel"
         style={{
           padding: '24px',
           borderRadius: '16px',
           background: 'var(--hero-gradient, linear-gradient(135deg, #f0fdfa 0%, #e6fffa 100%))',
-          border: '1px solid #99f6e4',
+          border: '1px solid var(--border-card, #99f6e4)',
           marginBottom: '28px',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
           <Icone name="sparkles" size={24} />
-          <h2 style={{ fontSize: '20px', fontWeight: '800', color: '#115e59', margin: 0 }}>
+          <h2 style={{ fontSize: '20px', fontWeight: '800', color: 'var(--ink, #115e59)', margin: 0 }}>
             Simulador de Disputa Simultânea de Vagas (Banca Avaliadora)
           </h2>
         </div>
-        <p style={{ color: '#134e4a', fontSize: '14px', marginBottom: '20px' }}>
-          Dispara dezenas ou centenas de Threads concorrentes no mesmo milissegundo disputando a mesma vaga de agenda.
-          Compare a execução com a trava de segurança implementada (Módulo 3) versus a demonstração da falha sem lock (Race Condition).
+        <p style={{ color: 'var(--ink-soft, #134e4a)', fontSize: '14px', marginBottom: '20px' }}>
+          Dispara dezenas de Threads concorrentes no mesmo milissegundo disputando a mesma vaga de agenda.
+          Compare a execução com a trava de segurança implementada versus a demonstração da falha sem lock (Race Condition).
         </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '20px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#115e59', marginBottom: '6px' }}>
+            <label htmlFor="sim-threads" style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: 'var(--ink, #115e59)', marginBottom: '6px' }}>
               Threads Concorrentes
             </label>
             <select
+              id="sim-threads"
+              name="totalThreads"
               value={totalThreads}
               onChange={(e) => setTotalThreads(Number(e.target.value))}
-              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)' }}
+              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)', color: 'var(--ink, #111827)' }}
               disabled={simulando}
             >
               <option value={10}>10 Threads simultâneas</option>
@@ -215,26 +240,51 @@ export default function PainelConcorrencia() {
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#115e59', marginBottom: '6px' }}>
+            <label htmlFor="sim-medico" style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: 'var(--ink, #115e59)', marginBottom: '6px' }}>
+              Médico Disputado
+            </label>
+            <select
+              id="sim-medico"
+              name="medicoId"
+              value={medicoSelecionado}
+              onChange={(e) => setMedicoSelecionado(e.target.value)}
+              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)', color: 'var(--ink, #111827)' }}
+              disabled={simulando}
+            >
+              <option value="">Padrão (Primeiro médico ativo)</option>
+              {(data?.doctors || []).map((doc) => (
+                <option key={doc.id} value={doc.id}>
+                  {doc.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="sim-data" style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: 'var(--ink, #115e59)', marginBottom: '6px' }}>
               Data da Consulta
             </label>
             <input
+              id="sim-data"
+              name="dataSimulacao"
               type="date"
               value={dataSimulacao}
               onChange={(e) => setDataSimulacao(e.target.value)}
-              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)' }}
+              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)', color: 'var(--ink, #111827)' }}
               disabled={simulando}
             />
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: '#115e59', marginBottom: '6px' }}>
+            <label htmlFor="sim-horario" style={{ display: 'block', fontSize: '13px', fontWeight: '600', color: 'var(--ink, #115e59)', marginBottom: '6px' }}>
               Horário Disputado
             </label>
             <select
+              id="sim-horario"
+              name="horarioSimulacao"
               value={horarioSimulacao}
               onChange={(e) => setHorarioSimulacao(e.target.value)}
-              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)' }}
+              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-card, #cbd5e1)', background: 'var(--surface-card, #fff)', color: 'var(--ink, #111827)' }}
               disabled={simulando}
             >
               <option value="09:00">09:00</option>
@@ -249,6 +299,7 @@ export default function PainelConcorrencia() {
         {/* Botões de Ação */}
         <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
           <button
+            type="button"
             onClick={() => dispararSimulacao(true)}
             disabled={simulando}
             style={{
@@ -270,6 +321,7 @@ export default function PainelConcorrencia() {
           </button>
 
           <button
+            type="button"
             onClick={() => dispararSimulacao(false)}
             disabled={simulando}
             style={{
@@ -290,6 +342,12 @@ export default function PainelConcorrencia() {
           </button>
         </div>
 
+        {erroSimulacao && (
+          <p className="error-message" role="alert" style={{ marginTop: '14px' }}>
+            {erroSimulacao}
+          </p>
+        )}
+
         {/* Card de Resultado da Simulação */}
         {resultadoSimulacao && (
           <div
@@ -298,23 +356,25 @@ export default function PainelConcorrencia() {
               padding: '20px',
               borderRadius: '12px',
               background: 'var(--surface-card, #fff)',
-              border: `2px solid ${resultadoSimulacao.inconsistenciasDetectadas > 0 ? '#ef4444' : '#059669'}`,
+              border: `2px solid ${simTemProblema ? '#ef4444' : '#059669'}`,
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
               <span
                 style={{
                   fontWeight: '800',
-                  color: resultadoSimulacao.inconsistenciasDetectadas > 0 ? '#dc2626' : '#059669',
+                  color: simTemProblema ? '#dc2626' : '#059669',
                   textTransform: 'uppercase',
                   fontSize: '13px',
                 }}
               >
                 {resultadoSimulacao.modo === 'PROTEGIDO_COM_LOCK'
-                  ? '✅ Execução com Proteção de Concorrência Ativa'
+                  ? simTemProblema
+                    ? '❌ Falha Detectada na Execução Protegida'
+                    : '✅ Execução com Proteção de Concorrência Ativa'
                   : '⚠️ Demonstração de Falha de Concorrência (Race Condition)'}
               </span>
-              <span style={{ fontSize: '13px', color: '#6b7280' }}>
+              <span style={{ fontSize: '13px', color: 'var(--muted, #6b7280)' }}>
                 Tempo total: <b>{resultadoSimulacao.tempoTotalMs}ms</b> (Média: {resultadoSimulacao.tempoMedioMs}ms/req)
               </span>
             </div>
@@ -322,13 +382,13 @@ export default function PainelConcorrencia() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
                 gap: '12px',
                 marginBottom: '16px',
               }}
             >
               <div style={{ background: 'var(--surface-subtle, #f9fafb)', padding: '12px', borderRadius: '8px' }}>
-                <small style={{ color: '#6b7280' }}>Solicitadas</small>
+                <small style={{ color: 'var(--muted, #6b7280)' }}>Solicitadas</small>
                 <div style={{ fontSize: '22px', fontWeight: '700' }}>{resultadoSimulacao.operacoesSolicitadas}</div>
               </div>
               <div style={{ background: 'var(--badge-bg, #ecfdf5)', padding: '12px', borderRadius: '8px' }}>
@@ -345,19 +405,19 @@ export default function PainelConcorrencia() {
               </div>
               <div
                 style={{
-                  background: resultadoSimulacao.inconsistenciasDetectadas > 0 ? '#fef2f2' : '#f0fdf4',
+                  background: simTemProblema ? '#fef2f2' : '#f0fdf4',
                   padding: '12px',
                   borderRadius: '8px',
                 }}
               >
-                <small style={{ color: resultadoSimulacao.inconsistenciasDetectadas > 0 ? '#b91c1c' : '#15803d' }}>
+                <small style={{ color: simTemProblema ? '#b91c1c' : '#15803d' }}>
                   Duplicidades / Falhas
                 </small>
                 <div
                   style={{
                     fontSize: '22px',
                     fontWeight: '800',
-                    color: resultadoSimulacao.inconsistenciasDetectadas > 0 ? '#dc2626' : '#15803d',
+                    color: simTemProblema ? '#dc2626' : '#15803d',
                   }}
                 >
                   {resultadoSimulacao.inconsistenciasDetectadas}
@@ -365,28 +425,29 @@ export default function PainelConcorrencia() {
               </div>
             </div>
 
-            <p style={{ margin: 0, fontSize: '14px', color: '#374151', lineHeight: '1.5' }}>
+            <p style={{ margin: 0, fontSize: '14px', color: 'var(--ink, #374151)', lineHeight: '1.5' }}>
               <b>Diagnóstico:</b> {resultadoSimulacao.explicacaoTecnica}
             </p>
           </div>
         )}
       </div>
 
-      {/* Terminal de Logs de Observabilidade ao Vivo (Item 12 do PDF) */}
+      {/* Terminal de Logs de Observabilidade ao Vivo */}
       <div className="panel" style={{ padding: '24px', borderRadius: '16px', background: 'var(--surface-card, #fff)', border: '1px solid var(--border-card, #e5e7eb)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
           <div>
-            <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#111827', margin: 0 }}>
+            <h3 style={{ fontSize: '18px', fontWeight: '800', color: 'var(--ink, #111827)', margin: 0 }}>
               Console de Logs e Observabilidade (Item 12 do Módulo 3)
             </h3>
-            <small style={{ color: '#6b7280' }}>
+            <small style={{ color: 'var(--muted, #6b7280)' }}>
               Identificação: [Horário] [Thread] [Operação] [Médico] [Slot] [Paciente] [Resultado]
             </small>
           </div>
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            {['TODOS', 'SUCESSO', 'CONFLITO', 'RACE_CONDITION'].map((tipo) => (
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {['TODOS', 'SUCESSO', 'CONFLITO', 'RACE_CONDITION', 'FALHA'].map((tipo) => (
               <button
+                type="button"
                 key={tipo}
                 onClick={() => setFiltroLog(tipo)}
                 style={{
@@ -394,9 +455,9 @@ export default function PainelConcorrencia() {
                   fontSize: '12px',
                   borderRadius: '6px',
                   fontWeight: '600',
-                  border: filtroLog === tipo ? '2px solid #0d9488' : '1px solid #d1d5db',
-                  background: filtroLog === tipo ? '#f0fdfa' : '#fff',
-                  color: filtroLog === tipo ? '#0f766e' : '#4b5563',
+                  border: filtroLog === tipo ? '2px solid #0d9488' : '1px solid var(--border-card, #d1d5db)',
+                  background: filtroLog === tipo ? '#f0fdfa' : 'var(--surface-card, #fff)',
+                  color: filtroLog === tipo ? '#0f766e' : 'var(--muted, #4b5563)',
                   cursor: 'pointer',
                 }}
               >
@@ -420,13 +481,13 @@ export default function PainelConcorrencia() {
         >
           {logsFiltrados.length === 0 ? (
             <div style={{ color: '#9ca3af', textAlign: 'center', padding: '20px' }}>
-              Nenhum log registrado ainda. Execute uma simulação acima ou realize um agendamento na plataforma.
+              Nenhum log registrado ainda para este filtro. Execute uma simulação acima ou realize um agendamento.
             </div>
           ) : (
             logsFiltrados.map((item) => {
               const isSucesso = item.resultado?.includes('SUCESSO');
-              const isRace = item.resultado?.includes('RACE_CONDITION');
-              const cor = isRace ? '#f87171' : isSucesso ? '#4ade80' : '#fbbf24';
+              const isRaceOrFail = item.resultado?.includes('RACE_CONDITION') || item.resultado?.includes('FALHA');
+              const cor = isRaceOrFail ? '#f87171' : isSucesso ? '#4ade80' : '#fbbf24';
 
               return (
                 <div
@@ -443,7 +504,7 @@ export default function PainelConcorrencia() {
                   <span style={{ color: '#9ca3af' }}>[{new Date(item.timestamp).toLocaleTimeString()}]</span>
                   <span style={{ color: '#38bdf8' }}>[{item.threadNome}]</span>
                   <span style={{ color: '#e2e8f0', fontWeight: '600' }}>[{item.operacao}]</span>
-                  <span style={{ color: '#cbd5e1' }}>Dr(a). {item.medicoNome}</span>
+                  <span style={{ color: '#cbd5e1' }}>{formatarNomeMedicoLog(item.medicoNome)}</span>
                   <span style={{ color: '#a78bfa' }}>{item.dataConsulta} {item.horarioConsulta}</span>
                   <span style={{ color: '#cbd5e1' }}>Pac: {item.pacienteNome}</span>
                   <span style={{ color: cor, fontWeight: '700' }}>[{item.resultado}]</span>

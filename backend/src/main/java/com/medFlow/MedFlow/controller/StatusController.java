@@ -28,17 +28,14 @@ public class StatusController {
         status.put("status", "ONLINE");
 
         boolean dbOk = false;
-        String dbInfo = "Não verificado";
         if (dataSource != null) {
             try (Connection conn = dataSource.getConnection()) {
                 dbOk = conn.isValid(2);
-                dbInfo = conn.getMetaData().getDatabaseProductName() + " " + conn.getMetaData().getDatabaseProductVersion();
-            } catch (Exception e) {
-                dbInfo = "Erro: " + e.getMessage();
+            } catch (Exception ignored) {
+                dbOk = false;
             }
         }
         status.put("bancoConectado", dbOk);
-        status.put("bancoInfo", dbInfo);
 
         return ResponseEntity.ok(status);
     }

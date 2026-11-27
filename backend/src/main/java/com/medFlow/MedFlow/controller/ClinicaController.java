@@ -1,7 +1,9 @@
 package com.medFlow.MedFlow.controller;
 
 import com.medFlow.MedFlow.model.Clinica;
+import com.medFlow.MedFlow.security.AutorizacaoService;
 import com.medFlow.MedFlow.service.ClinicaService;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +17,7 @@ import java.util.List;
 public class ClinicaController {
 
     private final ClinicaService clinicaService;
+    private final AutorizacaoService autorizacaoService;
 
     @GetMapping
     public ResponseEntity<List<Clinica>> listarTodas() {
@@ -27,12 +30,14 @@ public class ClinicaController {
     }
 
     @PostMapping
-    public ResponseEntity<Clinica> criar(@RequestBody Clinica clinica) {
+    public ResponseEntity<Clinica> criar(@RequestBody Clinica clinica, HttpServletRequest request) {
+        autorizacaoService.exigirClinica(request, "Clinica", null);
         return ResponseEntity.status(HttpStatus.CREATED).body(clinicaService.salvar(clinica));
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> excluir(@PathVariable Long id) {
+    public ResponseEntity<Void> excluir(@PathVariable Long id, HttpServletRequest request) {
+        autorizacaoService.exigirClinica(request, "Clinica", id);
         clinicaService.excluir(id);
         return ResponseEntity.noContent().build();
     }

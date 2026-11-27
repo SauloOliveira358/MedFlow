@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-11-27 — Módulo 4: Segurança, Acesso Remoto, Auditoria e Correção do Simulador de Threads
+
+- **Autenticação JWT Real e Remoção de Backdoor**:
+  - Implementação de `JwtTokenService` (HMAC-SHA256 stateless com `jti` único e suporte a revogação por token ou por usuário) e `JwtAuthenticationFilter`.
+  - Remoção da validação de senha fixa/backdoor em `AuthService` e validação estrita com `BCryptPasswordEncoder`.
+  - Adição de `POST /api/auth/logout` (revogação imediata de token) e `GET /api/auth/me`.
+  - Integração automática do header `Authorization: Bearer <token>` em `frontend/medflow-frontend/src/services/api.js` e `DemoContext.jsx`.
+- **Autorização na API (RBAC + Anti-IDOR)**:
+  - `SecurityConfig` protege todas as rotas `/api/**` por perfil (`paciente`, `medico`, `clinica`/`admin`), retornando `401` e `403` JSON auditados.
+  - `AutorizacaoService` valida posse de consultas, agendas, prontuários e contas de usuário no backend (bloqueando acesso de Paciente A a registros do Paciente B sem revelar dados).
+  - Cadastro público em `BoasVindas.jsx` e `/api/auth/registro/paciente` restrito exclusivamente a pacientes; cadastro de médicos restrito à clínica.
+- **Proteção de Dados, Segredos e CORS**:
+  - Remoção de credenciais padrão hardcoded de `application.properties` (uso exclusivo de variáveis de ambiente `DB_*` e `JWT_SECRET`).
+  - Criação de `UsuarioResponseDTO` e `@JsonIgnore` em `Usuario.senhaHash`; `MedicoController` passa a retornar `MedicoCatalogoDTO`; `StatusController` remove exposição de versão/exceções do banco.
+  - `CorsConfig` restrito às origens explícitas configuradas e `GlobalExceptionHandler` com `traceId` em erros 500 sem exposição de stack/SQL.
+- **Auditoria Sanitizada, Detecção de Anomalias e Resposta a Incidentes**:
+  - `AuditoriaSegurancaService` com sanitização de segredos/tokens, detecção de força bruta (bloqueio `429` após 5 falhas em 15 min) e alertas de sequências `401`/`403`.
+  - `SegurancaController` (`/api/seguranca/**`) e tela `PainelSeguranca.jsx` (`/clinica/seguranca`) para consultar auditoria, alertas, suspender/reativar contas e revogar sessões.
+- **Correções no Simulador de Concorrência (Módulo 3)**:
+  - Correção dos campos `tipo` e `motivo` invertidos em `SimuladorConcorrenciaService` (que causavam erro SQL `varchar(40)` em 100% das threads protegidas).
+  - Preservação dos demais horários da agenda via `AgendaService.garantirHorarioDisponivel`, limpeza automática de simulação anterior no mesmo slot, separação de `operacoesFalhas`, registro de logs `RACE_CONDITION_DUPLICADO` no monitor e seletor de médico/ícone corrigido em `PainelConcorrencia.jsx`.
+- **Testes e Documentação**:
+  - Novos testes automatizados `SecurityModulo4Test` e `SimuladorConcorrenciaTest`.
+  - Criação de `docs/MODULO_4.md` e atualização de `docs/back/API.md`, `docs/back/ARQUITETURA.md`, `README.md`, `CHANGELOG.md` e `AI_USAGE.md`.
+
 ## 2026-10-24 — Módulo 3: Concorrência e Processamento Simultâneo
 
 - **Proteção contra Race Condition no Agendamento**:

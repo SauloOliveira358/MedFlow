@@ -4,9 +4,13 @@ import com.medFlow.MedFlow.dto.LoginRequestDTO;
 import com.medFlow.MedFlow.dto.LoginResponseDTO;
 import com.medFlow.MedFlow.dto.RegistroMedicoDTO;
 import com.medFlow.MedFlow.dto.RegistroPacienteDTO;
+import com.medFlow.MedFlow.exception.AutenticacaoException;
 import com.medFlow.MedFlow.exception.RegraNegocioException;
 import com.medFlow.MedFlow.model.*;
 import com.medFlow.MedFlow.repository.*;
+import com.medFlow.MedFlow.security.AuthenticatedUser;
+import com.medFlow.MedFlow.security.JwtTokenService;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -16,7 +20,6 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -29,56 +32,68 @@ public class AuthService {
     private final PacienteRepository pacienteRepository;
     private final ClinicaRepository clinicaRepository;
     private final EspecialidadeRepository especialidadeRepository;
-    private final AgendaMedicoRepository agendaMedicoRepository;
-    private final HorarioAgendaRepository horarioAgendaRepository;
     private final PasswordEncoder passwordEncoder;
+    private final JwtTokenService jwtTokenService;
+    private final AuditoriaSegurancaService auditoriaSegurancaService;
 
     @Transactional
     public LoginResponseDTO autenticar(LoginRequestDTO dto) {
+        return autenticar(dto, null);
+    }
+
+    @Transactional
+    public LoginResponseDTO autenticar(LoginRequestDTO dto, HttpServletRequest request) {
         String email = dto.getEmail().trim().toLowerCase();
+        auditoriaSegurancaService.verificarBloqueioLogin(email, request);
+
         Optional<Usuario> usuarioOpt = usuarioRepository.findByEmailIgnoreCase(email);
 
-        // Fallback para contas seed com sufixo alterado (.demo <-> .example)
         if (usuarioOpt.isEmpty()) {
-            if (email.endsWith("@medflow.demo")) {
-                usuarioOpt = usuarioRepository.findByEmailIgnoreCase(email.replace("@medflow.demo", "@medflow.example"));
-            } else if (email.endsWith("@medflow.example")) {
-                usuarioOpt = usuarioRepository.findByEmailIgnoreCase(email.replace("@medflow.example", "@medflow.demo"));
-            }
-        }
-
-        if (usuarioOpt.isEmpty()) {
-            throw new RegraNegocioException("E-mail ou senha incorretos. Confira e tente novamente.");
+            auditoriaSegurancaService.registrar(
+                    null, email, "anonimo", "LOGIN_NEGADO", "Auth", null,
+                    request, 401, "Tentativa de login com e-mail não cadastrado."
+            );
+            throw new AutenticacaoException("E-mail ou senha incorretos. Confira e tente novamente.");
         }
 
         Usuario usuario = usuarioOpt.get();
 
         if (Boolean.FALSE.equals(usuario.getAtivo())) {
-            throw new RegraNegocioException("Esta conta está desativada no sistema.");
+            auditoriaSegurancaService.registrar(
+                    usuario.getId(), usuario.getEmail(), usuario.getPerfil(), "LOGIN_CONTA_SUSPENSA", "Usuario", usuario.getId(),
+                    request, 401, "Tentativa de login em conta suspensa ou desativada."
+            );
+            throw new AutenticacaoException("Esta conta está suspensa ou desativada no sistema.");
         }
 
         boolean senhaValida = passwordEncoder.matches(dto.getSenha(), usuario.getSenhaHash());
         if (!senhaValida) {
-            // Compatibilidade com senhas padrão das contas seed
-            if ("Senha123".equals(dto.getSenha()) || "MedFlow123!".equals(dto.getSenha())) {
-                usuario.setSenhaHash(passwordEncoder.encode(dto.getSenha()));
-                usuarioRepository.save(usuario);
-                senhaValida = true;
-            }
-        }
-
-        if (!senhaValida) {
-            throw new RegraNegocioException("E-mail ou senha incorretos. Confira e tente novamente.");
+            auditoriaSegurancaService.registrar(
+                    usuario.getId(), usuario.getEmail(), usuario.getPerfil(), "LOGIN_NEGADO", "Auth", usuario.getId(),
+                    request, 401, "Senha inválida informada na autenticação."
+            );
+            throw new AutenticacaoException("E-mail ou senha incorretos. Confira e tente novamente.");
         }
 
         usuario.setUltimoLoginEm(OffsetDateTime.now());
         usuarioRepository.save(usuario);
+
+        auditoriaSegurancaService.registrarSucessoLogin(email, request);
+        auditoriaSegurancaService.registrar(
+                usuario.getId(), usuario.getEmail(), usuario.getPerfil(), "LOGIN_SUCESSO", "Auth", usuario.getId(),
+                request, 200, "Autenticação concluída com emissão de token JWT."
+        );
 
         return construirRespostaLogin(usuario);
     }
 
     @Transactional
     public LoginResponseDTO cadastrarPaciente(RegistroPacienteDTO dto) {
+        return cadastrarPaciente(dto, null);
+    }
+
+    @Transactional
+    public LoginResponseDTO cadastrarPaciente(RegistroPacienteDTO dto, HttpServletRequest request) {
         String email = dto.getEmail().trim().toLowerCase();
 
         if (usuarioRepository.existsByEmailIgnoreCase(email)) {
@@ -91,7 +106,6 @@ public class AuthService {
             }
         }
 
-        // 1. Cria e salva o usuário no banco
         Usuario usuario = Usuario.builder()
                 .email(email)
                 .senhaHash(passwordEncoder.encode(dto.getSenha()))
@@ -102,7 +116,6 @@ public class AuthService {
                 .build();
         usuario = usuarioRepository.save(usuario);
 
-        // 2. Converte data de nascimento
         LocalDate dataNascimento = LocalDate.of(1995, 1, 1);
         if (dto.getDataNascimento() != null && !dto.getDataNascimento().isBlank()) {
             try {
@@ -111,7 +124,6 @@ public class AuthService {
             }
         }
 
-        // 3. Cria e salva o paciente no banco
         Paciente paciente = Paciente.builder()
                 .usuario(usuario)
                 .nome(dto.getNome().trim())
@@ -124,11 +136,21 @@ public class AuthService {
                 .build();
         paciente = pacienteRepository.save(paciente);
 
+        auditoriaSegurancaService.registrar(
+                usuario.getId(), usuario.getEmail(), "paciente", "REGISTRO_PACIENTE", "Paciente", paciente.getId(),
+                request, 201, "Novo paciente cadastrado com sucesso."
+        );
+
         return construirRespostaLogin(usuario);
     }
 
     @Transactional
     public LoginResponseDTO cadastrarMedico(RegistroMedicoDTO dto) {
+        return cadastrarMedico(dto, null);
+    }
+
+    @Transactional
+    public LoginResponseDTO cadastrarMedico(RegistroMedicoDTO dto, HttpServletRequest request) {
         String email = dto.getEmail().trim().toLowerCase();
         String crm = dto.getCrm().trim().toUpperCase();
 
@@ -140,13 +162,9 @@ public class AuthService {
             throw new RegraNegocioException("Este registro profissional (CRM) já está cadastrado.");
         }
 
-        // 1. Resolve especialidade
         Especialidade especialidade = resolverEspecialidade(dto);
-
-        // 2. Resolve clínica padrão
         Clinica clinica = clinicaRepository.findAll().stream().findFirst().orElse(null);
 
-        // 3. Cria e salva o usuário no banco
         Usuario usuario = Usuario.builder()
                 .email(email)
                 .senhaHash(passwordEncoder.encode(dto.getSenha()))
@@ -157,12 +175,10 @@ public class AuthService {
                 .build();
         usuario = usuarioRepository.save(usuario);
 
-        // 4. Salva apenas o nome do médico no banco de dados (prefixo Dr(a) fica no front)
         String nomeCompleto = dto.getNome().trim().replaceAll("^(?i)(dr\\(a\\)\\.?|dra?\\.?)\\s*", "").trim();
         String[] partes = nomeCompleto.split("\\s+");
         String primeiroNome = partes.length > 1 ? partes[0] + " " + partes[1] : partes[0];
 
-        // 5. Cria e salva o médico no banco
         Medico medico = Medico.builder()
                 .usuario(usuario)
                 .clinica(clinica)
@@ -192,7 +208,22 @@ public class AuthService {
                 .build();
         medico = medicoRepository.save(medico);
 
+        auditoriaSegurancaService.registrar(
+                usuario.getId(), usuario.getEmail(), "medico", "REGISTRO_MEDICO", "Medico", medico.getId(),
+                request, 201, "Profissional médico cadastrado pela administração da clínica."
+        );
+
         return construirRespostaLogin(usuario);
+    }
+
+    public void logout(AuthenticatedUser user, HttpServletRequest request) {
+        if (user != null) {
+            jwtTokenService.revogarToken(user.jti(), null);
+            auditoriaSegurancaService.registrar(
+                    user.usuarioId(), user.email(), user.perfil(), "LOGOUT", "Auth", user.usuarioId(),
+                    request, 200, "Sessão encerrada e token JWT revogado."
+            );
+        }
     }
 
     private Especialidade resolverEspecialidade(RegistroMedicoDTO dto) {
@@ -227,89 +258,76 @@ public class AuthService {
                 ));
     }
 
-    private void gerarAgendaPadrao(Medico medico) {
-        LocalDate hoje = LocalDate.now();
-        List<String> horarios = List.of(
-                "08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
-                "14:00", "14:30", "15:00", "15:30", "16:00", "16:30", "17:00"
-        );
-
-        java.util.List<AgendaMedico> novasAgendas = new java.util.ArrayList<>();
-        for (int i = 0; i <= 7; i++) {
-            LocalDate dataAgenda = hoje.plusDays(i);
-            if (agendaMedicoRepository.findByMedicoIdAndDataAgenda(medico.getId(), dataAgenda).isEmpty()) {
-                novasAgendas.add(AgendaMedico.builder()
-                        .medico(medico)
-                        .dataAgenda(dataAgenda)
-                        .build());
-            }
-        }
-        if (!novasAgendas.isEmpty()) {
-            List<AgendaMedico> salvas = agendaMedicoRepository.saveAll(novasAgendas);
-            java.util.List<HorarioAgenda> novosHorarios = new java.util.ArrayList<>();
-            for (AgendaMedico agenda : salvas) {
-                for (String h : horarios) {
-                    novosHorarios.add(HorarioAgenda.builder()
-                            .agenda(agenda)
-                            .horario(h)
-                            .disponivel(true)
-                            .build());
-                }
-            }
-            horarioAgendaRepository.saveAll(novosHorarios);
-        }
-    }
-
     private LoginResponseDTO construirRespostaLogin(Usuario usuario) {
-        String token = "medflow_token_" + UUID.randomUUID().toString().replace("-", "");
-
         LoginResponseDTO.LoginResponseDTOBuilder builder = LoginResponseDTO.builder()
-                .token(token)
                 .usuarioId(usuario.getId())
                 .email(usuario.getEmail())
                 .perfil(usuario.getPerfil())
                 .fotoUrl(usuario.getFotoUrl());
 
+        Long medicoId = null;
+        Long pacienteId = null;
+        Long clinicaId = null;
+
         if ("medico".equalsIgnoreCase(usuario.getPerfil())) {
-            medicoRepository.findByUsuarioId(usuario.getId())
-                    .or(() -> medicoRepository.findByEmailIgnoreCase(usuario.getEmail()))
-                    .ifPresent(medico -> {
-                        builder.medicoId(medico.getId());
-                        builder.nome(medico.getNome());
-                        builder.crm(medico.getCrm());
-                        builder.telefone(medico.getTelefone());
-                        if (medico.getEspecialidade() != null) {
-                            builder.especialidade(medico.getEspecialidade().getNome());
-                        }
-                        if (medico.getClinica() != null) {
-                            builder.clinicaId(medico.getClinica().getId());
-                        }
-                        if (medico.getFotoUrl() != null && !medico.getFotoUrl().isBlank()) {
-                            builder.fotoUrl(medico.getFotoUrl());
-                        }
-                    });
+            var medicoOpt = medicoRepository.findByUsuarioId(usuario.getId())
+                    .or(() -> medicoRepository.findByEmailIgnoreCase(usuario.getEmail()));
+            if (medicoOpt.isPresent()) {
+                Medico medico = medicoOpt.get();
+                medicoId = medico.getId();
+                builder.medicoId(medico.getId());
+                builder.nome(medico.getNome());
+                builder.crm(medico.getCrm());
+                builder.telefone(medico.getTelefone());
+                if (medico.getEspecialidade() != null) {
+                    builder.especialidade(medico.getEspecialidade().getNome());
+                }
+                if (medico.getClinica() != null) {
+                    clinicaId = medico.getClinica().getId();
+                    builder.clinicaId(clinicaId);
+                }
+                if (medico.getFotoUrl() != null && !medico.getFotoUrl().isBlank()) {
+                    builder.fotoUrl(medico.getFotoUrl());
+                }
+            }
         } else if ("paciente".equalsIgnoreCase(usuario.getPerfil())) {
-            pacienteRepository.findByUsuarioId(usuario.getId())
-                    .or(() -> pacienteRepository.findByEmailIgnoreCase(usuario.getEmail()))
-                    .ifPresent(paciente -> {
-                        builder.pacienteId(paciente.getId());
-                        builder.nome(paciente.getNome());
-                        builder.telefone(paciente.getTelefone());
-                        if (paciente.getFotoUrl() != null && !paciente.getFotoUrl().isBlank()) {
-                            builder.fotoUrl(paciente.getFotoUrl());
-                        }
-                    });
-        } else if ("clinica".equalsIgnoreCase(usuario.getPerfil())) {
-            clinicaRepository.findByEmail(usuario.getEmail())
-                    .or(() -> clinicaRepository.findAll().stream().findFirst())
-                    .ifPresent(clinica -> {
-                        builder.clinicaId(clinica.getId());
-                        builder.nome(clinica.getNome());
-                        if (clinica.getFotoLogoUrl() != null) {
-                            builder.fotoUrl(clinica.getFotoLogoUrl());
-                        }
-                    });
+            var pacienteOpt = pacienteRepository.findByUsuarioId(usuario.getId())
+                    .or(() -> pacienteRepository.findByEmailIgnoreCase(usuario.getEmail()));
+            if (pacienteOpt.isPresent()) {
+                Paciente paciente = pacienteOpt.get();
+                pacienteId = paciente.getId();
+                builder.pacienteId(paciente.getId());
+                builder.nome(paciente.getNome());
+                builder.telefone(paciente.getTelefone());
+                if (paciente.getFotoUrl() != null && !paciente.getFotoUrl().isBlank()) {
+                    builder.fotoUrl(paciente.getFotoUrl());
+                }
+            }
+        } else if ("clinica".equalsIgnoreCase(usuario.getPerfil()) || "admin".equalsIgnoreCase(usuario.getPerfil())) {
+            var clinicaOpt = clinicaRepository.findByEmail(usuario.getEmail())
+                    .or(() -> clinicaRepository.findAll().stream().findFirst());
+            if (clinicaOpt.isPresent()) {
+                Clinica clinica = clinicaOpt.get();
+                clinicaId = clinica.getId();
+                builder.clinicaId(clinica.getId());
+                builder.nome(clinica.getNome());
+                if (clinica.getFotoLogoUrl() != null) {
+                    builder.fotoUrl(clinica.getFotoLogoUrl());
+                }
+            }
         }
+
+        AuthenticatedUser authUser = new AuthenticatedUser(
+                usuario.getId(),
+                usuario.getEmail(),
+                usuario.getPerfil(),
+                pacienteId,
+                medicoId,
+                clinicaId,
+                UUID.randomUUID().toString()
+        );
+        String token = jwtTokenService.generateToken(authUser);
+        builder.token(token);
 
         LoginResponseDTO response = builder.build();
         if (response.getNome() == null || response.getNome().isBlank()) {
