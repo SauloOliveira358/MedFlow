@@ -10,11 +10,14 @@ import com.medFlow.MedFlow.repository.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Serviço de Gestão e Agendamento de Consultas com Controle de Concorrência
@@ -30,6 +33,7 @@ public class ConsultaService {
     private final AgendamentoLockManager lockManager;
     private final ConcorrenciaMonitorService monitorService;
     private final ProcessamentoAssincronoService processamentoAssincronoService;
+    private final TransactionTemplate transactionTemplate;
 
     @Autowired
     public ConsultaService(
@@ -38,20 +42,22 @@ public class ConsultaService {
             AgendaService agenda,
             AgendamentoLockManager lockManager,
             ConcorrenciaMonitorService monitorService,
-            ProcessamentoAssincronoService processamentoAssincronoService) {
+            ProcessamentoAssincronoService processamentoAssincronoService,
+            PlatformTransactionManager transactionManager) {
         this.consultaRepository = consultaRepository;
         this.pacientes = pacientes;
         this.agenda = agenda;
         this.lockManager = lockManager != null ? lockManager : new AgendamentoLockManager();
         this.monitorService = monitorService;
         this.processamentoAssincronoService = processamentoAssincronoService;
+        this.transactionTemplate = transactionManager != null ? new TransactionTemplate(transactionManager) : null;
     }
 
     /**
      * Construtor de compatibilidade para testes unitários isolados.
      */
     public ConsultaService(ConsultaRepository consultaRepository, PacienteRepository pacientes, AgendaService agenda) {
-        this(consultaRepository, pacientes, agenda, new AgendamentoLockManager(), null, null);
+        this(consultaRepository, pacientes, agenda, new AgendamentoLockManager(), null, null, null);
     }
 
     @Transactional(readOnly = true)
@@ -75,13 +81,11 @@ public class ConsultaService {
 
     /**
      * Região Crítica de Agendamento Protegida contra Race Conditions:
-     * 1. Trava Reentrante na JVM por chave composta (medico:data:horario)
-     * 2. Pessimistic Write Lock no médico e no slot da agenda
-     * 3. Verificação atômica de disponibilidade (Check-Then-Act seguro)
-     * 4. Registro observável de telemetria e logs (Item 12 do Módulo 3)
-     * 5. Disparo da Segunda Aplicação Assíncrona para comprovante e notificações (Item 9)
+     * 1. Trava Reentrante na JVM FORA da transação (evita esgotamento do pool HikariCP sob alta carga)
+     * 2. Rejeição rápida (<1ms) se o slot acabou de ser confirmado por outra thread
+     * 3. Transação ACID isolada (TransactionTemplate) com Pessimistic Write Lock no médico e no slot
+     * 4. Registro observável pós-commit e disparo assíncrono desacoplado
      */
-    @Transactional
     public ConsultaResponseDTO agendar(AgendamentoRequestDTO request) {
         long inicio = System.currentTimeMillis();
         String chaveLock = lockManager != null
@@ -92,97 +96,71 @@ public class ConsultaService {
             lockManager.adquirir(chaveLock);
         }
 
-        String medicoNomeResolvido = null;
-        String pacienteNomeResolvido = null;
+        String[] medicoNomeRef = new String[1];
+        String[] pacienteNomeRef = new String[1];
 
         try {
             AgendaService.validarFuturo(request.getDataConsulta(), request.getHorarioConsulta());
 
-            var medico = agenda.bloquearMedico(request.getMedicoId());
-            medicoNomeResolvido = medico.getNome();
-            if (!Boolean.TRUE.equals(medico.getAtivo())) {
-                throw new RegraNegocioException("Médico inativo.");
-            }
-
-            var paciente = pacientes.findById(request.getPacienteId())
-                .orElseThrow(() -> new RecursoNaoEncontradoException("Paciente não encontrado."));
-            pacienteNomeResolvido = paciente.getNome();
-            if (!Boolean.TRUE.equals(paciente.getAtivo())) {
-                throw new RegraNegocioException("Paciente inativo.");
-            }
-
-            var clinica = medico.getClinica();
-            if (request.getClinicaId() != null && (clinica == null || !Objects.equals(clinica.getId(), request.getClinicaId()))) {
-                throw new RegraNegocioException("A clínica informada não corresponde à clínica do médico.");
-            }
-
-            var horario = agenda.buscarHorario(medico.getId(), request.getDataConsulta(), request.getHorarioConsulta());
-
-            // Região crítica: checagem de disponibilidade
-            boolean ocupadoNaAgenda = !Boolean.TRUE.equals(horario.getDisponivel());
-            boolean ocupadoEmConsultas = consultaRepository.existsByMedicoIdAndDataConsultaAndHorarioConsultaAndStatusNot(
-                    medico.getId(), request.getDataConsulta(), request.getHorarioConsulta(), "Cancelado");
-
-            if (ocupadoNaAgenda || ocupadoEmConsultas) {
-                long duracao = System.currentTimeMillis() - inicio;
-                if (monitorService != null) {
-                    monitorService.registrar(
-                            "AGENDAMENTO",
-                            medico.getId(),
-                            medico.getNome(),
+            // Fast-reject protegido pelo lock para rajadas de 100+ threads sem abrir 99 transações redundantes
+            if (lockManager != null && chaveLock != null) {
+                Optional<String> reservaRecente = lockManager.obterReservaRecente(chaveLock);
+                if (reservaRecente.isPresent()) {
+                    long duracao = System.currentTimeMillis() - inicio;
+                    if (monitorService != null) {
+                        monitorService.registrar(
+                                "AGENDAMENTO",
+                                request.getMedicoId(),
+                                reservaRecente.get(),
+                                request.getDataConsulta().toString(),
+                                request.getHorarioConsulta(),
+                                "Paciente Concorrente",
+                                "REJEITADO_CONFLITO",
+                                duracao,
+                                "Horário indisponível: já reservado por outro paciente."
+                        );
+                    }
+                    throw new ConcorrenciaAgendamentoException(
+                            request.getMedicoId(),
                             request.getDataConsulta().toString(),
                             request.getHorarioConsulta(),
-                            paciente.getNome(),
-                            "REJEITADO_CONFLITO",
-                            duracao,
-                            "Horário indisponível: já reservado por outro paciente."
+                            "Horário indisponível."
                     );
                 }
-
-                throw new ConcorrenciaAgendamentoException(
-                        medico.getId(),
-                        request.getDataConsulta().toString(),
-                        request.getHorarioConsulta(),
-                        "Horário indisponível."
-                );
             }
 
-            horario.setDisponivel(false);
+            ResultadoTransacao resultado = transactionTemplate != null
+                    ? transactionTemplate.execute(status -> executarTransacaoAgendamento(request, inicio, medicoNomeRef, pacienteNomeRef))
+                    : executarTransacaoAgendamento(request, inicio, medicoNomeRef, pacienteNomeRef);
 
-            var consulta = Consulta.builder()
-                .medico(medico)
-                .paciente(paciente)
-                .clinica(clinica)
-                .dataConsulta(request.getDataConsulta())
-                .horarioConsulta(request.getHorarioConsulta())
-                .tipo(request.getTipo() == null || request.getTipo().isBlank() ? "Primeira consulta" : request.getTipo())
-                .motivo(request.getMotivo())
-                .status("Confirmado")
-                .build();
+            if (resultado == null) {
+                throw new IllegalStateException("Falha ao concluir a transação de agendamento.");
+            }
 
-            var salva = consultaRepository.saveAndFlush(consulta);
+            if (lockManager != null && chaveLock != null) {
+                lockManager.marcarOcupado(chaveLock, resultado.medicoNome());
+            }
+
             long duracao = System.currentTimeMillis() - inicio;
-
             if (monitorService != null) {
                 monitorService.registrar(
                         "AGENDAMENTO",
-                        medico.getId(),
-                        medico.getNome(),
+                        request.getMedicoId(),
+                        resultado.medicoNome(),
                         request.getDataConsulta().toString(),
                         request.getHorarioConsulta(),
-                        paciente.getNome(),
+                        resultado.pacienteNome(),
                         "SUCESSO_AGENDADO",
                         duracao,
-                        "Consulta #" + salva.getId() + " autorizada com integridade."
+                        "Consulta #" + resultado.dto().getId() + " autorizada com integridade."
                 );
             }
 
-            // SEGUNDA APLICAÇÃO ASSÍNCRONA
             if (processamentoAssincronoService != null) {
-                processamentoAssincronoService.processarPosAgendamentoAssincrono(salva);
+                processamentoAssincronoService.processarPosAgendamentoAssincrono(resultado.consulta());
             }
 
-            return resposta(salva);
+            return resultado.dto();
 
         } catch (Exception ex) {
             if (!(ex instanceof RegraNegocioException) && monitorService != null) {
@@ -190,10 +168,10 @@ public class ConsultaService {
                 monitorService.registrar(
                         "AGENDAMENTO",
                         request.getMedicoId(),
-                        medicoNomeResolvido,
+                        medicoNomeRef[0],
                         String.valueOf(request.getDataConsulta()),
                         request.getHorarioConsulta(),
-                        pacienteNomeResolvido,
+                        pacienteNomeRef[0],
                         "FALHA_TECNICA",
                         duracao,
                         ex.getMessage()
@@ -206,6 +184,89 @@ public class ConsultaService {
             }
         }
     }
+
+    private ResultadoTransacao executarTransacaoAgendamento(
+            AgendamentoRequestDTO request,
+            long inicio,
+            String[] medicoNomeRef,
+            String[] pacienteNomeRef) {
+
+        var medico = agenda.bloquearMedico(request.getMedicoId());
+        medicoNomeRef[0] = medico.getNome();
+        if (!Boolean.TRUE.equals(medico.getAtivo())) {
+            throw new RegraNegocioException("Médico inativo.");
+        }
+
+        var paciente = pacientes.findById(request.getPacienteId())
+                .orElseThrow(() -> new RecursoNaoEncontradoException("Paciente não encontrado."));
+        pacienteNomeRef[0] = paciente.getNome();
+        if (!Boolean.TRUE.equals(paciente.getAtivo())) {
+            throw new RegraNegocioException("Paciente inativo.");
+        }
+
+        var clinica = medico.getClinica();
+        if (request.getClinicaId() != null && (clinica == null || !Objects.equals(clinica.getId(), request.getClinicaId()))) {
+            throw new RegraNegocioException("A clínica informada não corresponde à clínica do médico.");
+        }
+
+        var horario = agenda.buscarHorario(medico.getId(), request.getDataConsulta(), request.getHorarioConsulta());
+
+        boolean ocupadoNaAgenda = !Boolean.TRUE.equals(horario.getDisponivel());
+        boolean ocupadoEmConsultas = consultaRepository.existsByMedicoIdAndDataConsultaAndHorarioConsultaAndStatusNot(
+                medico.getId(), request.getDataConsulta(), request.getHorarioConsulta(), "Cancelado");
+
+        if (ocupadoNaAgenda || ocupadoEmConsultas) {
+            if (lockManager != null) {
+                lockManager.marcarOcupado(
+                        lockManager.gerarChave(medico.getId(), request.getDataConsulta(), request.getHorarioConsulta()),
+                        medico.getNome()
+                );
+            }
+            long duracao = System.currentTimeMillis() - inicio;
+            if (monitorService != null) {
+                monitorService.registrar(
+                        "AGENDAMENTO",
+                        medico.getId(),
+                        medico.getNome(),
+                        request.getDataConsulta().toString(),
+                        request.getHorarioConsulta(),
+                        paciente.getNome(),
+                        "REJEITADO_CONFLITO",
+                        duracao,
+                        "Horário indisponível: já reservado por outro paciente."
+                );
+            }
+
+            throw new ConcorrenciaAgendamentoException(
+                    medico.getId(),
+                    request.getDataConsulta().toString(),
+                    request.getHorarioConsulta(),
+                    "Horário indisponível."
+            );
+        }
+
+        horario.setDisponivel(false);
+
+        var consulta = Consulta.builder()
+                .medico(medico)
+                .paciente(paciente)
+                .clinica(clinica)
+                .dataConsulta(request.getDataConsulta())
+                .horarioConsulta(request.getHorarioConsulta())
+                .tipo(request.getTipo() == null || request.getTipo().isBlank() ? "Primeira consulta" : request.getTipo())
+                .motivo(request.getMotivo())
+                .status("Confirmado")
+                .build();
+
+        var salva = consultaRepository.saveAndFlush(consulta);
+        // Inicializa referências de usuário dentro da transação para uso seguro no @Async
+        if (paciente.getUsuario() != null) paciente.getUsuario().getId();
+        if (medico.getUsuario() != null) medico.getUsuario().getId();
+
+        return new ResultadoTransacao(salva, resposta(salva), medico.getNome(), paciente.getNome());
+    }
+
+    private record ResultadoTransacao(Consulta consulta, ConsultaResponseDTO dto, String medicoNome, String pacienteNome) {}
 
     @Transactional
     public ConsultaResponseDTO cancelar(Long id, String motivo) {
@@ -220,8 +281,12 @@ public class ConsultaService {
         consulta.setMotivoCancelamento(motivo);
         consulta.setCanceladoEm(OffsetDateTime.now());
         agenda.liberarHorario(medicoId, consulta.getDataConsulta(), consulta.getHorarioConsulta());
-        
+
         var salva = consultaRepository.saveAndFlush(consulta);
+
+        if (lockManager != null) {
+            lockManager.marcarLivre(lockManager.gerarChave(medicoId, consulta.getDataConsulta(), consulta.getHorarioConsulta()));
+        }
 
         if (monitorService != null) {
             monitorService.registrar(

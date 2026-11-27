@@ -47,6 +47,7 @@ public class SimuladorConcorrenciaService {
     private final ConsultaRepository consultaRepository;
     private final ThreadPoolTaskExecutor concurrencyExecutor;
     private final ConcorrenciaMonitorService monitorService;
+    private final AgendamentoLockManager lockManager;
 
     public SimuladorConcorrenciaService(
             ConsultaService consultaService,
@@ -55,7 +56,8 @@ public class SimuladorConcorrenciaService {
             PacienteRepository pacienteRepository,
             ConsultaRepository consultaRepository,
             @Qualifier(ThreadPoolConfig.CONCORRENCIA_EXECUTOR) ThreadPoolTaskExecutor concurrencyExecutor,
-            ConcorrenciaMonitorService monitorService) {
+            ConcorrenciaMonitorService monitorService,
+            AgendamentoLockManager lockManager) {
         this.consultaService = consultaService;
         this.agendaService = agendaService;
         this.medicoRepository = medicoRepository;
@@ -63,6 +65,7 @@ public class SimuladorConcorrenciaService {
         this.consultaRepository = consultaRepository;
         this.concurrencyExecutor = concurrencyExecutor;
         this.monitorService = monitorService;
+        this.lockManager = lockManager;
     }
 
     public SimulacaoResultadoDTO executarSimulacao(SimulacaoRequestDTO request) {
@@ -91,6 +94,9 @@ public class SimuladorConcorrenciaService {
 
         // Limpa eventual agendamento de simulação anterior no mesmo slot para permitir repetição pela banca
         limparConsultaSimulacaoAnterior(medico.getId(), data, horario);
+        if (lockManager != null) {
+            lockManager.marcarLivre(lockManager.gerarChave(medico.getId(), data, horario));
+        }
 
         // Garante apenas o horário disputado disponível sem apagar outros horários do médico
         try {
@@ -208,7 +214,7 @@ public class SimuladorConcorrenciaService {
         startLatch.countDown();
 
         try {
-            doneLatch.await(15, TimeUnit.SECONDS);
+            doneLatch.await(30, TimeUnit.SECONDS);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }

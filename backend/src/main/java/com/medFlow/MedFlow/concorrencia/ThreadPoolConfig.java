@@ -38,7 +38,7 @@ public class ThreadPoolConfig {
         int cpus = Math.max(2, Runtime.getRuntime().availableProcessors());
         executor.setCorePoolSize(Math.max(4, cpus * 2));
         executor.setMaxPoolSize(32);
-        executor.setQueueCapacity(100);
+        executor.setQueueCapacity(500);
         executor.setKeepAliveSeconds(60);
         executor.setThreadNamePrefix("medflow-worker-");
         executor.setWaitForTasksToCompleteOnShutdown(true);

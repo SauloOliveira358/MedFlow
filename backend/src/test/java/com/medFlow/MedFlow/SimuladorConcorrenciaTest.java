@@ -29,22 +29,33 @@ class SimuladorConcorrenciaTest {
     @Test
     @DisplayName("Simulação protegida envia tipo <= 40 chars, conclui exatamente 1 agendamento e 0 falhas técnicas")
     void simulacaoProtegidaDeveAgendarApenasUmaVagaSemFalhaTecnica() {
+        executarTesteCargaProtegida(10);
+    }
+
+    @Test
+    @DisplayName("Simulação protegida sob carga alta (100 threads) conclui 1 agendamento, 99 conflitos e 0 falhas")
+    void simulacaoProtegidaSobCargaAlta100ThreadsDeveManterIntegridade() {
+        executarTesteCargaProtegida(100);
+    }
+
+    private void executarTesteCargaProtegida(int totalThreads) {
         ConsultaService consultaService = mock(ConsultaService.class);
         AgendaService agendaService = mock(AgendaService.class);
         MedicoRepository medicoRepository = mock(MedicoRepository.class);
         PacienteRepository pacienteRepository = mock(PacienteRepository.class);
         ConsultaRepository consultaRepository = mock(ConsultaRepository.class);
+        AgendamentoLockManager lockManager = new AgendamentoLockManager();
 
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(8);
-        executor.setMaxPoolSize(16);
-        executor.setQueueCapacity(100);
+        executor.setMaxPoolSize(32);
+        executor.setQueueCapacity(500);
         executor.initialize();
 
         ConcorrenciaMonitorService monitorService = new ConcorrenciaMonitorService(executor);
         SimuladorConcorrenciaService simulador = new SimuladorConcorrenciaService(
                 consultaService, agendaService, medicoRepository, pacienteRepository,
-                consultaRepository, executor, monitorService
+                consultaRepository, executor, monitorService, lockManager
         );
 
         Clinica clinica = Clinica.builder().id(1L).nome("Clínica Teste").build();
@@ -68,7 +79,7 @@ class SimuladorConcorrenciaTest {
 
         SimulacaoResultadoDTO res = simulador.executarSimulacao(
                 SimulacaoRequestDTO.builder()
-                        .totalRequisicoes(10)
+                        .totalRequisicoes(totalThreads)
                         .modoProtegido(true)
                         .dataConsulta(LocalDate.now().plusDays(2))
                         .horarioConsulta("14:30")
@@ -76,9 +87,9 @@ class SimuladorConcorrenciaTest {
         );
 
         assertEquals("PROTEGIDO_COM_LOCK", res.getModo());
-        assertEquals(10, res.getOperacoesSolicitadas());
+        assertEquals(totalThreads, res.getOperacoesSolicitadas());
         assertEquals(1, res.getOperacoesConcluidas());
-        assertEquals(9, res.getOperacoesRejeitadas());
+        assertEquals(totalThreads - 1, res.getOperacoesRejeitadas());
         assertEquals(0, res.getOperacoesFalhas());
         assertEquals(0, res.getInconsistenciasDetectadas());
 
@@ -93,17 +104,18 @@ class SimuladorConcorrenciaTest {
         MedicoRepository medicoRepository = mock(MedicoRepository.class);
         PacienteRepository pacienteRepository = mock(PacienteRepository.class);
         ConsultaRepository consultaRepository = mock(ConsultaRepository.class);
+        AgendamentoLockManager lockManager = new AgendamentoLockManager();
 
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(10);
         executor.setMaxPoolSize(16);
-        executor.setQueueCapacity(100);
+        executor.setQueueCapacity(500);
         executor.initialize();
 
         ConcorrenciaMonitorService monitorService = new ConcorrenciaMonitorService(executor);
         SimuladorConcorrenciaService simulador = new SimuladorConcorrenciaService(
                 consultaService, agendaService, medicoRepository, pacienteRepository,
-                consultaRepository, executor, monitorService
+                consultaRepository, executor, monitorService, lockManager
         );
 
         Medico medico = Medico.builder().id(1L).nome("Dra. Ana Silva").ativo(true).build();
